@@ -68,7 +68,7 @@ Every network you join is remembered with its password (up to 8). After a restar
 ## Internet status and speed
 
 - The device checks the internet every 30 seconds (10 seconds while it looks down): a TCP connection to 1.1.1.1 (8.8.8.8 as fallback) gives the latency, and a DNS query to the selected DNS server checks name resolution. The result appears on the home screen (globe with latency, a cross, or DNS!), in Menu > Info, in the web UI Overview and in the LED (orange when connected without internet). The uplink label changes to NO NET.
-- Speed test: Menu > Speed test or the button in the web UI. It downloads up to about 6 MB over plain HTTP (cachefly, speedtest.tele2.net, proof.ovh.net, then thinkbroadband, whichever answers first; plain HTTP redirects are followed, HTTPS-only servers are skipped; a failure shows the reason, for example "HTTP 301") and reports Mbps. This measures the ESP8266's own download speed, so it indicates what the repeater can reach. While it runs, the device is busy for a few seconds. The last result alternates with the latency on the home screen.
+- Speed test: Menu > Speed test or the button in the web UI. It downloads up to about 6 MB over plain HTTP (Cloudflare `speed.cloudflare.com`, with fallback mirrors; plain HTTP redirects are followed, HTTPS-only servers are skipped; a failure shows the reason, for example "HTTP 403") and reports Mbps. This measures the ESP8266's own download speed, so it indicates what the repeater can reach. While it runs, the device is busy for a few seconds. The last result alternates with the latency on the home screen.
 - Probes block the device for up to a couple of seconds when the internet is down. They are skipped while you are typing.
 
 ## DNS

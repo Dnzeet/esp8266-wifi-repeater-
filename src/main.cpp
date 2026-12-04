@@ -2516,12 +2516,12 @@ static void inetProbe() {
 }
 
 struct SpeedSrv { const char *host; const char *path; };
-static const SpeedSrv SPEED_SRV[4] = {
-  {"cachefly.cachefly.net", "/10mb.test"},
+static const SpeedSrv SPEED_SRV[] = {
+  {"speed.cloudflare.com", "/__down?bytes=6000000"},
+  {"bouygues.testdebit.info", "/10M.iso"},
   {"speedtest.tele2.net", "/10MB.zip"},
-  {"proof.ovh.net", "/files/10Mb.dat"},
-  {"ipv4.download.thinkbroadband.com", "/10MB.zip"},
 };
+#define N_SPEED_SRV (int)(sizeof(SPEED_SRV) / sizeof(SPEED_SRV[0]))
 
 // Plain-HTTP download from one server (follows up to two redirects, http only).
 static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
@@ -2618,7 +2618,7 @@ static void speedRun() {
   uiDraw();
   uint32_t k = 0, began = millis();
   bool ok = false;
-  for (int i = 0; i < 4 && !ok && !speedAbort && millis() - began < 20000; i++) ok = speedTry(SPEED_SRV[i].host, SPEED_SRV[i].path, k);
+  for (int i = 0; i < N_SPEED_SRV && !ok && !speedAbort && millis() - began < 20000; i++) ok = speedTry(SPEED_SRV[i].host, SPEED_SRV[i].path, k);
   if (ok) { speedKbps = k; speedState = 2; }
   else speedState = 3;
   speedAbort = false;
