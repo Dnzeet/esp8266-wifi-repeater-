@@ -31,13 +31,15 @@ jobs:
         run: pip install platformio
 
       - name: Build
-        run: pio run
+        run: pio run -e d1_mini_4mb -e d1_mini_pro -e nodemcuv2
 
       - name: Collect binary
         run: |
           mkdir -p dist
           cp .pio/build/d1_mini_4mb/firmware.bin dist/wifi-repeater-d1-mini-4mb.bin
-          cd dist && sha256sum wifi-repeater-d1-mini-4mb.bin > SHA256SUMS.txt
+          cp .pio/build/d1_mini_pro/firmware.bin dist/wifi-repeater-d1-mini-pro-16mb.bin
+          cp .pio/build/nodemcuv2/firmware.bin dist/wifi-repeater-nodemcuv2-4mb.bin
+          cd dist && sha256sum *.bin > SHA256SUMS.txt
           ls -l
 
       - uses: actions/upload-artifact@v4

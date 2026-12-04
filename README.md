@@ -26,7 +26,17 @@ Notes:
 - GPIO3 (RX) is shared with the USB serial chip. The firmware never uses the serial port, so it is free as a button. If flashing misbehaves, unplug that button or move it.
 - GPIO15 (D8) is pulled low on the board, which a WS2812 data line tolerates. If the LED misbehaves at 3.3 V data, add a level shifter or a 74AHCT125.
 - GPIO16 has no internal pull-up and is not available for the OLED or the LED.
-- The OLED must be an I2C module at address 0x3C.
+- The OLED must be an I2C module at address 0x3C. Set both `OLED SDA` and `OLED SCL` to `-1` in Device > Pins for headless mode (Web UI only).
+
+```
+Battery + ----[ 100k ]----+----[ 100k ]---- GND   (optional second 100k)
+                          |
+                          +---- A0 (onboard 220k/100k divider)
+                          |
+                        [100nF] (optional)
+                          |
+                         GND
+```
 
 ## Battery
 
@@ -108,14 +118,16 @@ Keyboard keys: `abc` / `ABC` / `123` / `#+=` switch the character page, `SPC` sp
 
 ## Web UI
 
-1. Join the repeater's own network. Defaults: name `ESP-Repeater`. It is open (no password) while the repeater has no upstream connection, so first setup needs no password. After it connects, the access point switches to its password (default `repeater123`). Name, password and this behaviour are set under Access point.
-2. Open `http://192.168.4.1` (also shown under Menu > Info).
-3. Overview: live copy of the OLED, signal / battery / client readouts, 3-minute signal history, connected devices. Connect, Access point and Device tabs hold the settings.
+1. Join the repeater's own network. Defaults: name `ESP-Repeater`. It is open (no password) while the repeater has no upstream connection, so first setup needs no password. After it connects, the access point switches to its password (default `repeater123`). Name, password, custom AP IP, captive portal, and this behaviour are set under Access point.
+2. Open `http://192.168.4.1` or `http://repeater.local` (mDNS). When the captive portal is enabled during setup, phones open the setup page automatically.
+3. Overview: live copy of the OLED (with `up` / `down` / `left` / `right` / `OK` / `Back` / `Home` remote), signal / battery / client readouts, 3-minute signal history, connected devices, and live/total session traffic.
+4. Connect: scan, join, disconnect, or configure an optional static IP for the upstream Wi-Fi.
+5. Device: OLED, NeoPixel, battery calibration, pins, Wi-Fi TX power (10–20 dBm), optional Web UI admin password (username `admin`), OTA `.bin` firmware update, and JSON config backup/restore.
 
 The web UI only answers clients on the repeater's own network, not devices on the upstream Wi-Fi.
 Change the default access point password first.
 
-If the upstream network also uses 192.168.4.x, the repeater moves its own network to 192.168.45.x automatically.
+If the upstream network also uses the same subnet as the access point, the repeater moves its own network to `192.168.45.x` (or `192.168.46.x`) automatically.
 
 ## Build
 

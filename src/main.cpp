@@ -5,6 +5,9 @@
 #include <ESP8266WiFi.h>
 #include <WiFiUdp.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
+#include <DNSServer.h>
+#include <Updater.h>
 #include <EEPROM.h>
 #include <U8g2lib.h>
 #include <Adafruit_NeoPixel.h>
@@ -17,13 +20,24 @@ extern "C" {
 }
 #include "webui.h"
 
+#ifdef DEBUG_SERIAL
+#define DBG_INIT()     Serial.begin(115200)
+#define DBG_PRINT(x)   Serial.print(x)
+#define DBG_PRINTLN(x) Serial.println(x)
+#else
+#define DBG_INIT()     do {} while (0)
+#define DBG_PRINT(x)   do {} while (0)
+#define DBG_PRINTLN(x) do {} while (0)
+#endif
+
 #ifndef FW_VERSION
 #define FW_VERSION "dev"
 #endif
 
 #define NAPT_ENTRIES 512
 #define NAPT_PORTS   10
-#define CFG_MAGIC    0x52505435u
+#define CFG_MAGIC_V5 0x52505435u
+#define CFG_MAGIC    0x52505436u
 
 // ===================================================================
 //  Config
@@ -33,6 +47,28 @@ enum PinRole : uint8_t { P_UP, P_DOWN, P_LEFT, P_RIGHT, P_OK, P_BACK, P_SDA, P_S
 
 #define MAX_SAVED 8
 struct SavedNet { char ssid[33]; char pass[65]; };
+
+struct ConfigV5 {
+  uint32_t magic;
+  SavedNet saved[MAX_SAVED];
+  char apSsid[33];
+  char apPass[65];
+  uint8_t apHidden;
+  uint8_t apSetupOpen;
+  uint8_t dnsMode;
+  uint8_t dnsCustom[4];
+  uint8_t maxClients;
+  uint8_t repeater;
+  uint8_t brightness;
+  uint16_t timeoutSec;
+  uint8_t flip;
+  uint8_t ledMode;
+  uint8_t ledBright;
+  uint8_t ledCount;
+  uint16_t adcFullMv;
+  int8_t pin[P_COUNT];
+  uint8_t pingLed;
+};
 
 struct Config {
   uint32_t magic;
@@ -48,12 +84,22 @@ struct Config {
   uint8_t brightness;   // OLED, percent 5..100
   uint16_t timeoutSec;  // 0 = never
   uint8_t flip;
-  uint8_t ledMode;      // 0 off, 1 connection, 2 battery, 3 alternate
+  uint8_t ledMode;      // 0 off, 1 connection, 2 battery, 3 alternate, 4 ping
   uint8_t ledBright;    // percent 5..100
   uint8_t ledCount;     // 1..8
   uint16_t adcFullMv;   // battery millivolts that read as ADC 1023
   int8_t pin[P_COUNT];
-  uint8_t pingLed;      // blink the onboard LED to show ping (appended last to keep older saved data valid)
+  uint8_t pingLed;      // blink the onboard LED to show ping
+  // v6 fields
+  char uiPass[33];      // optional Web UI admin password (username: admin)
+  uint8_t txPower;      // Wi-Fi TX power in dBm (10..20)
+  uint8_t staStatic;    // 0 = DHCP, 1 = Static IP for upstream STA
+  uint8_t staIp[4];
+  uint8_t staGw[4];
+  uint8_t staMask[4];
+  uint8_t staDns[4];
+  uint8_t apIp[4];      // custom SoftAP IP (default 192.168.4.1)
+  uint8_t captivePortal;// 1 = DNS captive portal during setup mode
 };
 
 static Config cfg;
@@ -67,6 +113,18 @@ static const char *const LED_MODE_SHORT[5] = {"Off", "Link", "Batt", "Alt", "Pin
 static void cfgSave() {
   EEPROM.put(0, cfg);
   EEPROM.commit();
+}
+
+static void cfgDefaultsV6Fields() {
+  memset(cfg.uiPass, 0, sizeof(cfg.uiPass));
+  cfg.txPower = 20;
+  cfg.staStatic = 0;
+  memset(cfg.staIp, 0, 4);
+  memset(cfg.staGw, 0, 4);
+  memset(cfg.staMask, 0, 4);
+  memset(cfg.staDns, 0, 4);
+  cfg.apIp[0] = 192; cfg.apIp[1] = 168; cfg.apIp[2] = 4; cfg.apIp[3] = 1;
+  cfg.captivePortal = 1;
 }
 
 static void cfgDefaults() {
@@ -84,6 +142,7 @@ static void cfgDefaults() {
   cfg.ledCount = 1;
   cfg.adcFullMv = 7400;
   memcpy(cfg.pin, DEFAULT_PINS, sizeof(cfg.pin));
+  cfgDefaultsV6Fields();
 }
 
 static bool pinAllowed(int p, bool no16) {
@@ -96,13 +155,14 @@ static bool pinAllowed(int p, bool no16) {
 }
 
 static bool pinsValid(const int8_t *p, const char **err) {
+  // OLED SDA and SCL may both be -1 for headless mode, or both valid non-16 pins.
+  if ((p[P_SDA] == -1) != (p[P_SCL] == -1)) {
+    if (err) *err = "Set both SDA and SCL, or -1 for both";
+    return false;
+  }
   for (int i = 0; i < P_COUNT; i++) {
-    bool required = (i == P_SDA || i == P_SCL);
-    bool no16 = required || i == P_LED;
-    if (p[i] == -1) {
-      if (required) { if (err) *err = "Display pins are required"; return false; }
-      continue;
-    }
+    bool no16 = (i == P_SDA || i == P_SCL || i == P_LED);
+    if (p[i] == -1) continue;
     if (!pinAllowed(p[i], no16)) { if (err) *err = "Unsupported GPIO number"; return false; }
     for (int j = 0; j < i; j++)
       if (p[j] == p[i]) { if (err) *err = "Each pin can only be used once"; return false; }
@@ -117,10 +177,24 @@ static int timeoutIdx() {
 
 static void cfgLoad() {
   EEPROM.begin(2048);
-  EEPROM.get(0, cfg);
-  if (cfg.magic != CFG_MAGIC) { cfgDefaults(); cfgSave(); }
+  uint32_t magic = 0;
+  EEPROM.get(0, magic);
+  if (magic == CFG_MAGIC) {
+    EEPROM.get(0, cfg);
+  } else if (magic == CFG_MAGIC_V5) {
+    ConfigV5 old;
+    EEPROM.get(0, old);
+    memset(&cfg, 0, sizeof(cfg));
+    memcpy(&cfg, &old, sizeof(ConfigV5));
+    cfg.magic = CFG_MAGIC;
+    cfgDefaultsV6Fields();
+    cfgSave();
+  } else {
+    cfgDefaults();
+    cfgSave();
+  }
   for (int i = 0; i < MAX_SAVED; i++) { cfg.saved[i].ssid[32] = 0; cfg.saved[i].pass[64] = 0; }
-  cfg.apSsid[32] = 0; cfg.apPass[64] = 0;
+  cfg.apSsid[32] = 0; cfg.apPass[64] = 0; cfg.uiPass[32] = 0;
   if (!cfg.apSsid[0]) strlcpy(cfg.apSsid, "ESP-Repeater", sizeof(cfg.apSsid));
   if (cfg.brightness < 5 || cfg.brightness > 100) cfg.brightness = 70;
   if (cfg.maxClients < 1 || cfg.maxClients > 8) cfg.maxClients = 4;
@@ -131,6 +205,12 @@ static void cfgLoad() {
   if (cfg.ledBright < 5 || cfg.ledBright > 100) cfg.ledBright = 40;
   if (cfg.ledCount < 1 || cfg.ledCount > 8) cfg.ledCount = 1;
   if (cfg.adcFullMv < 1000 || cfg.adcFullMv > 20000) cfg.adcFullMv = 7400;
+  if (cfg.txPower < 10 || cfg.txPower > 20) cfg.txPower = 20;
+  if (cfg.staStatic > 1) cfg.staStatic = 0;
+  if (cfg.captivePortal > 1) cfg.captivePortal = 1;
+  if (!cfg.apIp[0] || cfg.apIp[3] == 0 || cfg.apIp[3] == 255) {
+    cfg.apIp[0] = 192; cfg.apIp[1] = 168; cfg.apIp[2] = 4; cfg.apIp[3] = 1;
+  }
   bool tOk = false;
   for (int i = 0; i < N_TIMEOUTS; i++) if (TIMEOUTS[i] == cfg.timeoutSec) tOk = true;
   if (!tOk) cfg.timeoutSec = 30;
@@ -247,8 +327,12 @@ static uint32_t builtinChangedAt = 0;
 static volatile uint8_t vkPress = 0, vkLong = 0;  // virtual buttons pressed from the web UI
 
 static char kbBuf[64], kbSsid[33];
-static bool kbShow = false;
+static bool kbShow = false, kbForSsid = false;
 static uint8_t kbPage = 0, kbR = 0, kbC = 0;
+
+static bool manualDisconnect = false, speedAbort = false;
+static DNSServer dnsServer;
+static bool captiveActive = false;
 
 static bool screenOn = true;
 static uint32_t lastActivity = 0;
@@ -278,7 +362,7 @@ static uint8_t batPercent(uint16_t mv) {
 
 static void batPoll() {
   uint32_t now = millis();
-  if (now - batAt < 500) return;
+  if (now - batAt < 1000) return;
   batAt = now;
   uint32_t sum = 0;
   for (int i = 0; i < 8; i++) sum += analogRead(A0);
@@ -325,6 +409,7 @@ static void applyBrightness() {
 }
 
 static void displayInit() {
+  if (cfg.pin[P_SDA] < 0 || cfg.pin[P_SCL] < 0) { oled = nullptr; return; }
   oled = new U8G2_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0, U8X8_PIN_NONE, cfg.pin[P_SCL], cfg.pin[P_SDA]);
   oled->begin();
   oled->setBusClock(400000);
@@ -509,6 +594,7 @@ static void buttonsPoll() {
 //  Traffic meter (bytes to and from devices on the access point)
 // ===================================================================
 static volatile uint32_t bytesToClients = 0, bytesFromClients = 0;
+static uint64_t totalToClients = 0, totalFromClients = 0;
 static netif_linkoutput_fn origOut = nullptr;
 static netif_input_fn origIn = nullptr;
 static uint32_t dlKbps = 0, ulKbps = 0;
@@ -542,8 +628,11 @@ static void trafficTick() {
   uint32_t el = now - last;
   last = now;
   uint32_t d = bytesToClients, u = bytesFromClients;
-  uint32_t kd = (uint32_t)((uint64_t)(d - pd) * 8 / el);  // bytes * 8 / ms = kbit/s
-  uint32_t ku = (uint32_t)((uint64_t)(u - pu) * 8 / el);
+  uint32_t dd = d - pd, du = u - pu;
+  totalToClients += dd;
+  totalFromClients += du;
+  uint32_t kd = (uint32_t)((uint64_t)dd * 8 / el);  // bytes * 8 / ms = kbit/s
+  uint32_t ku = (uint32_t)((uint64_t)du * 8 / el);
   pd = d;
   pu = u;
   dlKbps = (dlKbps + kd * 2) / 3;
@@ -560,11 +649,14 @@ static void fmtRate(char *o, size_t n, uint32_t k) {
 //  Wi-Fi core
 // ===================================================================
 static IPAddress apIpWanted() {
+  IPAddress base(cfg.apIp[0], cfg.apIp[1], cfg.apIp[2], cfg.apIp[3]);
   if (cs == CS_CONNECTED) {
     IPAddress l = WiFi.localIP();
-    if (l[0] == 192 && l[1] == 168 && l[2] == 4) return IPAddress(192, 168, 45, 1);
+    if (l[0] == base[0] && l[1] == base[1] && l[2] == base[2]) {
+      return (base[2] == 45) ? IPAddress(192, 168, 46, 1) : IPAddress(192, 168, 45, 1);
+    }
   }
-  return IPAddress(192, 168, 4, 1);
+  return base;
 }
 
 static void applyDns() {
@@ -572,6 +664,18 @@ static void applyDns() {
   ip4_addr_t a;
   a.addr = (uint32_t)dnsEffective();
   WiFi.softAPDhcpServer().setDns(a);
+}
+
+static void syncCaptivePortal() {
+  bool want = (cfg.captivePortal && cs != CS_CONNECTED);
+  if (want && !captiveActive) {
+    dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+    dnsServer.start(53, "*", WiFi.softAPIP());
+    captiveActive = true;
+  } else if (!want && captiveActive) {
+    dnsServer.stop();
+    captiveActive = false;
+  }
 }
 
 // Setup mode: the AP has no password until the upstream link is up (or after it has been lost for a while).
@@ -590,6 +694,9 @@ static void startAp() {
   apIsOpen = apWantOpen();
   WiFi.softAP(cfg.apSsid, apIsOpen ? nullptr : cfg.apPass, ch, cfg.apHidden, cfg.maxClients);
   applyDns();
+  ip_napt_enable_no(SOFTAP_IF, cfg.repeater);
+  if (captiveActive) { dnsServer.stop(); captiveActive = false; }
+  syncCaptivePortal();
 }
 
 static void setRepeater(bool on) {
@@ -600,14 +707,38 @@ static void setRepeater(bool on) {
 }
 
 static void staConnect(const char *ssid, const char *pass, bool save) {
+  manualDisconnect = false;
   strlcpy(pendSsid, ssid, sizeof(pendSsid));
   strlcpy(pendPass, pass, sizeof(pendPass));
   pendSave = save;
   failReason[0] = 0;
   WiFi.disconnect();
+  if (cfg.staStatic && (cfg.staIp[0] || cfg.staIp[1] || cfg.staIp[2] || cfg.staIp[3])) {
+    IPAddress ip(cfg.staIp[0], cfg.staIp[1], cfg.staIp[2], cfg.staIp[3]);
+    IPAddress gw(cfg.staGw[0], cfg.staGw[1], cfg.staGw[2], cfg.staGw[3]);
+    IPAddress mask(cfg.staMask[0], cfg.staMask[1], cfg.staMask[2], cfg.staMask[3]);
+    IPAddress dns(cfg.staDns[0], cfg.staDns[1], cfg.staDns[2], cfg.staDns[3]);
+    WiFi.config(ip, gw, mask, (uint32_t)dns ? dns : gw);
+  } else {
+    WiFi.config(0u, 0u, 0u);
+  }
   WiFi.begin(pendSsid, pendPass);
   cs = CS_CONNECTING;
   csSince = millis();
+  dirty = true;
+}
+
+static void staDisconnect() {
+  manualDisconnect = true;
+  WiFi.disconnect();
+  cs = CS_IDLE;
+  pendSave = false;
+  pendSsid[0] = 0;
+  connectedSsid[0] = 0;
+  inetKnown = false;
+  inetOk = false;
+  dnsOk = false;
+  syncCaptivePortal();
   dirty = true;
 }
 
@@ -645,6 +776,7 @@ static void onConnected() {
   inetKnown = false;
   inetNext = millis() + 3000;
   kbBuf[0] = 0;
+  syncCaptivePortal();
   if (WiFi.softAPIP() != apIpWanted()) startAp();
   else applyDns();
   ip_napt_enable_no(SOFTAP_IF, cfg.repeater);
@@ -671,12 +803,13 @@ static void pollWifi() {
         csSince = now;
         pendSave = false;
         inetKnown = false;
+        syncCaptivePortal();
         strlcpy(pendSsid, connectedSsid, sizeof(pendSsid));
         dirty = true;
       }
       break;
     default:
-      if (haveSaved() && !autoScan && (int32_t)(now - nextRetry) >= 0 && screen != SC_CONNECT && screen != SC_KEYS) {
+      if (!manualDisconnect && haveSaved() && !autoScan && (int32_t)(now - nextRetry) >= 0 && screen != SC_CONNECT && screen != SC_KEYS) {
         // do not disturb someone using the setup page: only the first attempt scans with clients attached
         if (autoTried && WiFi.softAPgetStationNum() > 0) { nextRetry = now + 30000; break; }
         autoTried = true;
@@ -1039,7 +1172,7 @@ static void drawNets() {
     oled->drawStr(36, 40, t);
     return;
   }
-  int n = netCount + 1;
+  int n = netCount + 2;
   for (int r = 0; r < 4; r++) {
     int i = netL.top + r;
     if (i >= n) break;
@@ -1059,11 +1192,13 @@ static void drawNets() {
       oled->setFont(F_SM);
       oled->drawStr(104 - oled->getStrWidth(d), y + 9, d);
       bars(107, y + 10, rssiLevel(nets[i].rssi));
-    } else {
+    } else if (i == netCount) {
       char t[28];
       if (scanning) snprintf(t, sizeof(t), "Scanning%.*s", (int)((millis() / 350) % 4), "...");
       else snprintf(t, sizeof(t), "Rescan  (%d found)", netCount);
       oled->drawStr(5, y + 10, t);
+    } else {
+      oled->drawStr(5, y + 10, "Enter hidden SSID...");
     }
     oled->setDrawColor(1);
   }
@@ -1084,14 +1219,18 @@ static void drawKeys() {
   if (len == 0) {
     char t[48], f[40];
     oled->setFont(F_SM);
-    fit(kbSsid, f, sizeof(f), 70);
-    snprintf(t, sizeof(t), "Password for %s", f);
-    oled->drawStr(4, 9, t);
+    if (kbForSsid) {
+      oled->drawStr(4, 9, "Enter hidden network SSID");
+    } else {
+      fit(kbSsid, f, sizeof(f), 70);
+      snprintf(t, sizeof(t), "Password for %s", f);
+      oled->drawStr(4, 9, t);
+    }
   } else {
     oled->setFont(F_UI);
     char shown[24];
     int start = len > 16 ? len - 16 : 0, n = 0;
-    for (int i = start; i < len; i++) shown[n++] = kbShow ? kbBuf[i] : '*';
+    for (int i = start; i < len; i++) shown[n++] = (kbForSsid || kbShow) ? kbBuf[i] : '*';
     shown[n] = 0;
     oled->drawStr(4, 10, shown);
     if ((millis() / 500) % 2 == 0) oled->drawVLine(5 + oled->getStrWidth(shown), 3, 8);
@@ -1436,6 +1575,18 @@ static void kbOpen(const char *ssid) {
   strlcpy(kbSsid, ssid, sizeof(kbSsid));
   kbBuf[0] = 0;
   kbShow = false;
+  kbForSsid = false;
+  kbPage = 0;
+  kbR = 0;
+  kbC = 0;
+  screen = SC_KEYS;
+}
+
+static void kbOpenSsid() {
+  kbSsid[0] = 0;
+  kbBuf[0] = 0;
+  kbShow = true;
+  kbForSsid = true;
   kbPage = 0;
   kbR = 0;
   kbC = 0;
@@ -1473,8 +1624,15 @@ static void kbPress() {
     case 2: kbBackspace(); break;
     case 3: kbShow = !kbShow; break;
     default:
-      if (strlen(kbBuf) < 8) toast("Min. 8 characters");
-      else { staConnect(kbSsid, kbBuf, true); screen = SC_CONNECT; }
+      if (kbForSsid) {
+        size_t l = strlen(kbBuf);
+        if (l < 1 || l > 32) toast("SSID must be 1-32 chars");
+        else { char tmp[33]; strlcpy(tmp, kbBuf, sizeof(tmp)); kbOpen(tmp); }
+      } else {
+        size_t l = strlen(kbBuf);
+        if (l > 0 && l < 8) toast("Min. 8 chars or empty");
+        else { staConnect(kbSsid, kbBuf, true); screen = SC_CONNECT; }
+      }
       break;
   }
 }
@@ -1560,12 +1718,13 @@ static void uiHandle() {
       break;
 
     case SC_NETS: {
-      int n = netCount + 1;
+      int n = netCount + 2;
       if (P(B_UP)) listNav(netL, n, -1, 4);
       if (P(B_DOWN)) listNav(netL, n, 1, 4);
       if (P(B_BACK)) screen = SC_MENU;
       if (P(B_OK)) {
-        if (netL.sel >= netCount) startScan();
+        if (netL.sel == netCount) startScan();
+        else if (netL.sel == netCount + 1) kbOpenSsid();
         else {
           int si = savedFind(nets[netL.sel].ssid);
           if (si >= 0) { staConnect(cfg.saved[si].ssid, cfg.saved[si].pass, false); screen = SC_CONNECT; }
@@ -1645,7 +1804,10 @@ static void uiHandle() {
     }
 
     case SC_SPEED:
-      if (P(B_BACK)) screen = SC_MENU;
+      if (P(B_BACK)) {
+        if (speedState == 1) speedAbort = true;
+        else screen = SC_MENU;
+      }
       if (P(B_OK)) { if (cs == CS_CONNECTED) speedPending = true; else toast("Not connected"); }
       break;
 
@@ -1687,18 +1849,20 @@ static ESP8266WebServer server(80);
 static bool guard() {
   IPAddress r = server.client().remoteIP();
   IPAddress a = WiFi.softAPIP();
-  if (r[0] == a[0] && r[1] == a[1] && r[2] == a[2]) return true;
-  server.send(403, "text/plain", "Open this page from the repeater's own network.");
-  return false;
+  if (!(r[0] == a[0] && r[1] == a[1] && r[2] == a[2])) {
+    server.send(403, "text/plain", "Open this page from the repeater's own network.");
+    return false;
+  }
+  if (cfg.uiPass[0] && !server.authenticate("admin", cfg.uiPass)) {
+    server.requestAuthentication(BASIC_AUTH, "ESP-Repeater");
+    return false;
+  }
+  return true;
 }
 
 static void sendJson(const String &s) {
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", s);
-}
-
-static void sendErr(const char *e) {
-  server.send(400, "application/json", String("{\"ok\":false,\"error\":\"") + e + "\"}");
 }
 
 static void jStr(String &o, const char *k, const char *v) {
@@ -1712,6 +1876,21 @@ static void jStr(String &o, const char *k, const char *v) {
     else o += c;
   }
   o += '"';
+}
+
+static void jU64(String &o, uint64_t v) {
+  char buf[24];
+  int i = 0;
+  if (v == 0) { o += '0'; return; }
+  while (v > 0 && i < 23) { buf[i++] = '0' + (v % 10); v /= 10; }
+  while (i > 0) o += buf[--i];
+}
+
+static void sendErr(const char *e) {
+  String o = "{\"ok\":false,";
+  jStr(o, "error", e ? e : "Error");
+  o += '}';
+  server.send(400, "application/json", o);
 }
 
 static const char *csName() {
@@ -1754,6 +1933,10 @@ static void hStatus() {
   o += ",\"speedKbps\":"; o += (uint32_t)speedKbps;
   o += ",\"dlKbps\":"; o += (uint32_t)dlKbps;
   o += ",\"ulKbps\":"; o += (uint32_t)ulKbps;
+  o += ",\"dlBytes\":"; jU64(o, totalToClients);
+  o += ",\"ulBytes\":"; jU64(o, totalFromClients);
+  o += ",\"txPower\":"; o += (int)cfg.txPower;
+  o += ",\"captivePortal\":"; o += cfg.captivePortal ? "true" : "false";
   o += ",\"batPresent\":"; o += batPresent ? "true" : "false";
   o += ",\"batMv\":"; o += (int)batMv;
   o += ",\"batPct\":"; o += (int)batPct;
@@ -1822,23 +2005,33 @@ static void hNetworks() {
 
 static void hScan() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   startScan();
   sendJson("{\"ok\":true}");
 }
 
 static void hConnect() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   String s = server.arg("ssid"), p = server.arg("pass");
   if (s.length() < 1 || s.length() > 32) { sendErr("Network name must be 1-32 characters"); return; }
   int si = savedFind(s.c_str());
-  if (!p.length() && si >= 0) p = cfg.saved[si].pass;  // use the stored password
+  if (!p.length() && server.arg("open") != "1" && si >= 0) p = cfg.saved[si].pass;  // use the stored password
   if (p.length() && (p.length() < 8 || p.length() > 63)) { sendErr("Password must be 8-63 characters"); return; }
   staConnect(s.c_str(), p.c_str(), true);
   sendJson("{\"ok\":true}");
 }
 
+static void hDisconnect() {
+  if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
+  staDisconnect();
+  sendJson("{\"ok\":true}");
+}
+
 static void hForget() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   if (server.arg("all") == "1") {
     memset(cfg.saved, 0, sizeof(cfg.saved));
   } else {
@@ -1906,15 +2099,36 @@ static void hBatCal() {
 static const char *const PIN_NAMES[P_COUNT] = {"up", "down", "left", "right", "ok", "back", "sda", "scl", "led"};
 static const char *const PIN_ARGS[P_COUNT] = {"pUp", "pDown", "pLeft", "pRight", "pOk", "pBack", "pSda", "pScl", "pLed"};
 
+static void ip4Str(String &o, const char *k, const uint8_t *ip) {
+  char b[16];
+  if (ip[0] || ip[1] || ip[2] || ip[3]) snprintf(b, sizeof(b), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+  else b[0] = 0;
+  jStr(o, k, b);
+}
+
+static bool parseIp4(const String &s, uint8_t *out, bool allowEmpty, const char **err, const char *msg) {
+  if (s.length() == 0) {
+    if (!allowEmpty) { *err = msg; return false; }
+    memset(out, 0, 4);
+    return true;
+  }
+  IPAddress ip;
+  if (!ip.fromString(s)) { *err = msg; return false; }
+  for (int k = 0; k < 4; k++) out[k] = ip[k];
+  return true;
+}
+
 static void hCfgGet() {
   if (!guard()) return;
   String o;
-  o.reserve(700);
+  o.reserve(900);
   o += '{';
-  jStr(o, "apSsid", cfg.apSsid); o += ',';
-  jStr(o, "apPass", cfg.apPass);
+  jStr(o, "apSsid", cfg.apSsid);
+  o += ",\"apPassSet\":"; o += cfg.apPass[0] ? "true" : "false";
+  o += ",\"uiPassSet\":"; o += cfg.uiPass[0] ? "true" : "false";
   o += ",\"apHidden\":"; o += (int)cfg.apHidden;
   o += ",\"apSetupOpen\":"; o += (int)cfg.apSetupOpen;
+  o += ",\"captivePortal\":"; o += (int)cfg.captivePortal;
   o += ",\"maxClients\":"; o += (int)cfg.maxClients;
   o += ",\"brightness\":"; o += (int)cfg.brightness;
   o += ",\"timeout\":"; o += (int)cfg.timeoutSec;
@@ -1924,6 +2138,13 @@ static void hCfgGet() {
   o += ",\"ledCount\":"; o += (int)cfg.ledCount;
   o += ",\"pingLed\":"; o += (int)cfg.pingLed;
   o += ",\"adcFullMv\":"; o += (int)cfg.adcFullMv;
+  o += ",\"txPower\":"; o += (int)cfg.txPower;
+  o += ",\"staStatic\":"; o += (int)cfg.staStatic;
+  o += ','; ip4Str(o, "staIp", cfg.staIp);
+  o += ','; ip4Str(o, "staGw", cfg.staGw);
+  o += ','; ip4Str(o, "staMask", cfg.staMask);
+  o += ','; ip4Str(o, "staDns", cfg.staDns);
+  o += ','; ip4Str(o, "apIp", cfg.apIp);
   o += ",\"dnsMode\":"; o += (int)cfg.dnsMode;
   o += ','; jStr(o, "dnsCustom", customSet() ? IPAddress(cfg.dnsCustom[0], cfg.dnsCustom[1], cfg.dnsCustom[2], cfg.dnsCustom[3]).toString().c_str() : "");
   o += ",\"pins\":{";
@@ -1937,29 +2158,66 @@ static void hCfgGet() {
 
 static void hCfgPost() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   Config n = cfg;
   const char *err = nullptr;
-  bool apCh = false, pinsCh = false, ledCh = false, dnsCh = false;
+  bool apCh = false, pinsCh = false, ledCh = false, dnsCh = false, txCh = false, capCh = false;
 
   if (server.hasArg("apSsid")) {
     String s = server.arg("apSsid");
     if (s.length() < 1 || s.length() > 32) err = "Network name must be 1-32 characters";
     else if (strcmp(s.c_str(), n.apSsid)) { strlcpy(n.apSsid, s.c_str(), sizeof(n.apSsid)); apCh = true; }
   }
-  if (!err && server.hasArg("apPass")) {
+  if (!err && server.arg("apOpen") == "1") {
+    if (n.apPass[0]) { n.apPass[0] = 0; apCh = true; }
+  } else if (!err && server.hasArg("apPass")) {
     String p = server.arg("apPass");
-    if (p.length() && (p.length() < 8 || p.length() > 63)) err = "Password must be 8-63 characters, or empty for an open network";
-    else if (strcmp(p.c_str(), n.apPass)) { strlcpy(n.apPass, p.c_str(), sizeof(n.apPass)); apCh = true; }
+    if (p.length()) {
+      if (p.length() < 8 || p.length() > 63) err = "Password must be 8-63 characters";
+      else if (strcmp(p.c_str(), n.apPass)) { strlcpy(n.apPass, p.c_str(), sizeof(n.apPass)); apCh = true; }
+    }
+  }
+  if (!err && server.arg("uiPassClear") == "1") {
+    n.uiPass[0] = 0;
+  } else if (!err && server.hasArg("uiPass")) {
+    String p = server.arg("uiPass");
+    if (p.length()) {
+      if (p.length() > 32) err = "Web UI password max 32 characters";
+      else strlcpy(n.uiPass, p.c_str(), sizeof(n.uiPass));
+    }
   }
   if (!err && server.hasArg("apHidden")) {
     uint8_t h = server.arg("apHidden") == "1";
     if (h != n.apHidden) { n.apHidden = h; apCh = true; }
   }
   if (!err && server.hasArg("apSetupOpen")) n.apSetupOpen = server.arg("apSetupOpen") == "1";
+  if (!err && server.hasArg("captivePortal")) {
+    uint8_t cp = server.arg("captivePortal") == "1";
+    if (cp != n.captivePortal) { n.captivePortal = cp; capCh = true; }
+  }
+  if (!err && server.hasArg("apIp")) {
+    uint8_t tmp[4];
+    if (parseIp4(server.arg("apIp"), tmp, false, &err, "AP IP must be a valid IPv4 address")) {
+      if (tmp[0] == 0 || tmp[3] == 0 || tmp[3] == 255) err = "Invalid AP host IP";
+      else if (memcmp(tmp, n.apIp, 4)) { memcpy(n.apIp, tmp, 4); apCh = true; }
+    }
+  }
   if (!err && server.hasArg("maxClients")) {
     int m = server.arg("maxClients").toInt();
     if (m < 1 || m > 8) err = "Maximum clients must be 1-8";
     else if (m != n.maxClients) { n.maxClients = m; apCh = true; }
+  }
+  if (!err && server.hasArg("staStatic")) n.staStatic = server.arg("staStatic") == "1";
+  if (!err && server.hasArg("staIp")) parseIp4(server.arg("staIp"), n.staIp, true, &err, "Static IP must be IPv4");
+  if (!err && server.hasArg("staGw")) parseIp4(server.arg("staGw"), n.staGw, true, &err, "Gateway must be IPv4");
+  if (!err && server.hasArg("staMask")) parseIp4(server.arg("staMask"), n.staMask, true, &err, "Subnet mask must be IPv4");
+  if (!err && server.hasArg("staDns")) parseIp4(server.arg("staDns"), n.staDns, true, &err, "Static DNS must be IPv4");
+  if (!err && n.staStatic && !(n.staIp[0] || n.staIp[1] || n.staIp[2] || n.staIp[3])) err = "Enter a static IP address";
+
+  if (!err && server.hasArg("txPower")) {
+    int p = server.arg("txPower").toInt();
+    if (p < 10 || p > 20) err = "TX power must be 10-20 dBm";
+    else if (p != n.txPower) { n.txPower = p; txCh = true; }
   }
   if (!err && server.hasArg("brightness")) {
     int b = server.arg("brightness").toInt();
@@ -2020,6 +2278,8 @@ static void hCfgPost() {
   cfg = n;
   cfgSave();
   if (dnsCh) { applyDns(); inetNext = millis() + 1000; }
+  if (txCh) WiFi.setOutputPower((float)cfg.txPower);
+  if (capCh && !apCh) syncCaptivePortal();
   applyBrightness();
   if (oled) oled->setFlipMode(cfg.flip ? 1 : 0);
   if (ledCh && !pinsCh) ledInit();
@@ -2030,8 +2290,109 @@ static void hCfgPost() {
   sendJson(String("{\"ok\":true,\"restart\":") + (pinsCh ? "true" : "false") + ",\"apRestart\":" + (apCh ? "true" : "false") + "}");
 }
 
+static void hBackup() {
+  if (!guard()) return;
+  String o;
+  o.reserve(1400);
+  o += '{';
+  jStr(o, "apSsid", cfg.apSsid); o += ',';
+  jStr(o, "apPass", cfg.apPass); o += ',';
+  jStr(o, "uiPass", cfg.uiPass);
+  o += ",\"apHidden\":"; o += (int)cfg.apHidden;
+  o += ",\"apSetupOpen\":"; o += (int)cfg.apSetupOpen;
+  o += ",\"captivePortal\":"; o += (int)cfg.captivePortal;
+  o += ",\"maxClients\":"; o += (int)cfg.maxClients;
+  o += ",\"repeater\":"; o += (int)cfg.repeater;
+  o += ",\"brightness\":"; o += (int)cfg.brightness;
+  o += ",\"timeout\":"; o += (int)cfg.timeoutSec;
+  o += ",\"flip\":"; o += (int)cfg.flip;
+  o += ",\"ledMode\":"; o += (int)cfg.ledMode;
+  o += ",\"ledBright\":"; o += (int)cfg.ledBright;
+  o += ",\"ledCount\":"; o += (int)cfg.ledCount;
+  o += ",\"pingLed\":"; o += (int)cfg.pingLed;
+  o += ",\"adcFullMv\":"; o += (int)cfg.adcFullMv;
+  o += ",\"txPower\":"; o += (int)cfg.txPower;
+  o += ",\"staStatic\":"; o += (int)cfg.staStatic;
+  o += ','; ip4Str(o, "staIp", cfg.staIp);
+  o += ','; ip4Str(o, "staGw", cfg.staGw);
+  o += ','; ip4Str(o, "staMask", cfg.staMask);
+  o += ','; ip4Str(o, "staDns", cfg.staDns);
+  o += ','; ip4Str(o, "apIp", cfg.apIp);
+  o += ",\"dnsMode\":"; o += (int)cfg.dnsMode;
+  o += ','; ip4Str(o, "dnsCustom", cfg.dnsCustom);
+  for (int i = 0; i < P_COUNT; i++) {
+    o += ",\""; o += PIN_ARGS[i]; o += "\":"; o += (int)cfg.pin[i];
+  }
+  o += ",\"saved\":[";
+  bool first = true;
+  for (int i = 0; i < MAX_SAVED; i++) {
+    if (!cfg.saved[i].ssid[0]) continue;
+    if (!first) o += ',';
+    first = false;
+    o += '{'; jStr(o, "ssid", cfg.saved[i].ssid); o += ','; jStr(o, "pass", cfg.saved[i].pass); o += '}';
+  }
+  o += "]}";
+  server.sendHeader("Content-Disposition", "attachment; filename=\"repeater-backup.json\"");
+  sendJson(o);
+}
+
+static void hRestore() {
+  if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
+  // Restore saved networks if provided (s0..s7, p0..p7)
+  if (server.hasArg("hasSaved")) {
+    memset(cfg.saved, 0, sizeof(cfg.saved));
+    int idx = 0;
+    for (int i = 0; i < MAX_SAVED; i++) {
+      String sk = String("s") + i;
+      if (!server.hasArg(sk)) continue;
+      String s = server.arg(sk), p = server.arg(String("p") + i);
+      if (s.length() >= 1 && s.length() <= 32 && p.length() <= 63) {
+        strlcpy(cfg.saved[idx].ssid, s.c_str(), sizeof(cfg.saved[idx].ssid));
+        strlcpy(cfg.saved[idx].pass, p.c_str(), sizeof(cfg.saved[idx].pass));
+        idx++;
+      }
+    }
+  }
+  hCfgPost();
+}
+
+static bool otaOk = false;
+static void hUpdateDone() {
+  if (!guard()) return;
+  if (otaOk) {
+    showMessage("Updated", "Restarting");
+    rebootAt = millis() + 800;
+    sendJson("{\"ok\":true}");
+  } else {
+    sendErr("Firmware update failed");
+  }
+}
+
+static void hUpdateUpload() {
+  if (!guard()) return;
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    otaOk = false;
+    uint32_t maxSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+    if (!Update.begin(maxSpace)) {
+      DBG_PRINTLN("OTA begin failed");
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (Update.isRunning() && Update.write(up.buf, up.currentSize) != up.currentSize) {
+      Update.end(false);
+    }
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (Update.isRunning() && Update.end(true)) otaOk = true;
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    Update.end(false);
+  }
+  yield();
+}
+
 static void hReboot() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   showMessage("Restarting", "Please wait");
   rebootAt = millis() + 800;
   sendJson("{\"ok\":true}");
@@ -2039,6 +2400,7 @@ static void hReboot() {
 
 static void hFactory() {
   if (!guard()) return;
+  if (speedState == 1) { sendErr("Speed test running"); return; }
   cfgDefaults();
   cfgSave();
   showMessage("Reset", "Restarting");
@@ -2052,6 +2414,15 @@ static void hRoot() {
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
+static void hCaptive() {
+  if (captiveActive) {
+    server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
+    server.send(302, "text/plain", "");
+  } else {
+    server.send(404, "text/plain", "Not found");
+  }
+}
+
 static void webInit() {
   server.on("/", HTTP_GET, hRoot);
   server.on("/api/status", HTTP_GET, hStatus);
@@ -2060,6 +2431,7 @@ static void webInit() {
   server.on("/api/networks", HTTP_GET, hNetworks);
   server.on("/api/scan", HTTP_POST, hScan);
   server.on("/api/connect", HTTP_POST, hConnect);
+  server.on("/api/disconnect", HTTP_POST, hDisconnect);
   server.on("/api/forget", HTTP_POST, hForget);
   server.on("/api/saved", HTTP_GET, hSaved);
   server.on("/api/speedtest", HTTP_POST, hSpeed);
@@ -2068,15 +2440,31 @@ static void webInit() {
   server.on("/api/battery/cal", HTTP_POST, hBatCal);
   server.on("/api/config", HTTP_GET, hCfgGet);
   server.on("/api/config", HTTP_POST, hCfgPost);
+  server.on("/api/backup", HTTP_GET, hBackup);
+  server.on("/api/restore", HTTP_POST, hRestore);
+  server.on("/api/update", HTTP_POST, hUpdateDone, hUpdateUpload);
   server.on("/api/reboot", HTTP_POST, hReboot);
   server.on("/api/factory", HTTP_POST, hFactory);
-  server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
+  server.on("/generate_204", HTTP_GET, hCaptive);
+  server.on("/hotspot-detect.html", HTTP_GET, hCaptive);
+  server.on("/ncsi.txt", HTTP_GET, hCaptive);
+  server.on("/connecttest.txt", HTTP_GET, hCaptive);
+  server.onNotFound(hCaptive);
   server.begin();
 }
 
 // ===================================================================
 //  Internet check and speed test
 // ===================================================================
+static void pumpUi() {
+  server.handleClient();
+  buttonsPoll();
+  uiHandle();
+  ledUpdate();
+  builtinLedUpdate();
+  yield();
+}
+
 static bool dnsQuery(IPAddress srv, uint16_t &ms) {
   WiFiUDP u;
   if (!u.begin(40000 + (micros() % 2000))) return false;
@@ -2086,7 +2474,7 @@ static bool dnsQuery(IPAddress srv, uint16_t &ms) {
   u.beginPacket(srv, 53);
   u.write(q, sizeof(q));
   u.endPacket();
-  while (millis() - t < 1500) {
+  while (millis() - t < 900) {
     int n = u.parsePacket();
     if (n >= 12) {
       uint8_t r[12];
@@ -2095,6 +2483,7 @@ static bool dnsQuery(IPAddress srv, uint16_t &ms) {
       ms = (uint16_t)(millis() - t);
       return r[0] == 0x12 && r[1] == 0x34 && (r[2] & 0x80) && ((r[3] & 0x0F) == 0) && (r[6] | r[7]);
     }
+    pumpUi();
     delay(1);
   }
   u.stop();
@@ -2104,15 +2493,18 @@ static bool dnsQuery(IPAddress srv, uint16_t &ms) {
 static void inetProbe() {
   WiFiClient c;
   uint32_t t = millis();
-  c.setTimeout(1200);
+  c.setTimeout(600);
   bool ok = c.connect(IPAddress(1, 1, 1, 1), 443);
   uint32_t ping = millis() - t;
   c.stop();
+  pumpUi();
   if (!ok) {
     t = millis();
+    c.setTimeout(600);
     ok = c.connect(IPAddress(8, 8, 8, 8), 443);
     ping = millis() - t;
     c.stop();
+    pumpUi();
   }
   uint16_t dm = 0;
   dnsOk = dnsQuery(dnsEffective(), dm);
@@ -2137,25 +2529,33 @@ static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
   strlcpy(host, host0, sizeof(host));
   strlcpy(path, path0, sizeof(path));
   for (int hop = 0; hop < 3; hop++) {
+    if (speedAbort) { strlcpy(speedMsg, "Cancelled", sizeof(speedMsg)); return false; }
     IPAddress ip;
-    if (!WiFi.hostByName(host, ip, 2500)) { strlcpy(speedMsg, "DNS failed", sizeof(speedMsg)); return false; }
+    if (!WiFi.hostByName(host, ip, 2000)) { strlcpy(speedMsg, "DNS failed", sizeof(speedMsg)); return false; }
+    pumpUi();
     WiFiClient c;
-    c.setTimeout(2500);
+    c.setTimeout(2000);
     if (!c.connect(ip, 80)) { strlcpy(speedMsg, "No connection", sizeof(speedMsg)); return false; }
     c.print(String("GET ") + path + " HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n\r\n");
 
     int code = 0;
     String loc;
     bool first = true, hdr = false;
-    uint32_t deadline = millis() + 5000;
-    while (!hdr && millis() < deadline) {
-      if (!c.available()) { if (!c.connected()) break; delay(1); continue; }
+    uint32_t deadline = millis() + 4000;
+    while (!hdr && millis() < deadline && !speedAbort) {
+      if (!c.available()) {
+        if (!c.connected()) break;
+        pumpUi();
+        delay(1);
+        continue;
+      }
       String line = c.readStringUntil('\n');
       line.trim();
       if (first) { first = false; int sp = line.indexOf(' '); code = sp >= 0 ? line.substring(sp + 1).toInt() : 0; }
       else if (line.length() == 0) hdr = true;
       else if (line.startsWith("Location:") || line.startsWith("location:")) { loc = line.substring(9); loc.trim(); }
     }
+    if (speedAbort) { c.stop(); strlcpy(speedMsg, "Cancelled", sizeof(speedMsg)); return false; }
     if (!hdr) { c.stop(); strlcpy(speedMsg, "No response", sizeof(speedMsg)); return false; }
     if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
       c.stop();
@@ -2172,11 +2572,12 @@ static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
 
     static uint8_t buf[1024];
     uint32_t bytes = 0, t0 = millis(), lastUi = t0, lastData = t0;
-    while ((c.connected() || c.available()) && millis() - t0 < 6000 && bytes < 10000000UL) {
+    while ((c.connected() || c.available()) && millis() - t0 < 6000 && bytes < 10000000UL && !speedAbort) {
       int n = c.available();
       uint32_t now = millis();
       if (n <= 0) {
         if (now - lastData > 3000) break;
+        pumpUi();
         delay(1);
         continue;
       }
@@ -2190,12 +2591,13 @@ static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
         uint32_t pc = el * 100 / 6000;
         speedPct = (uint8_t)(pc > 100 ? 100 : pc);
         dirty = true;
-        server.handleClient();
+        pumpUi();
         uiDraw();
       }
       yield();
     }
     c.stop();
+    if (speedAbort) { strlcpy(speedMsg, "Cancelled", sizeof(speedMsg)); return false; }
     uint32_t ms = millis() - t0;
     if (ms < 300 || bytes < 20000) { strlcpy(speedMsg, "Too little data", sizeof(speedMsg)); return false; }
     kbps = (uint32_t)((uint64_t)bytes * 8 / ms);
@@ -2207,6 +2609,7 @@ static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
 
 static void speedRun() {
   speedPending = false;
+  speedAbort = false;
   speedState = 1;
   speedLiveKbps = 0;
   speedPct = 0;
@@ -2215,9 +2618,10 @@ static void speedRun() {
   uiDraw();
   uint32_t k = 0, began = millis();
   bool ok = false;
-  for (int i = 0; i < 4 && !ok && millis() - began < 20000; i++) ok = speedTry(SPEED_SRV[i].host, SPEED_SRV[i].path, k);
+  for (int i = 0; i < 4 && !ok && !speedAbort && millis() - began < 20000; i++) ok = speedTry(SPEED_SRV[i].host, SPEED_SRV[i].path, k);
   if (ok) { speedKbps = k; speedState = 2; }
   else speedState = 3;
+  speedAbort = false;
   inetNext = millis() + 5000;
   dirty = true;
 }
@@ -2226,6 +2630,7 @@ static void speedRun() {
 //  Arduino entry points
 // ===================================================================
 void setup() {
+  DBG_INIT();
   cfgLoad();
   displayInit();
   buttonsInit();
@@ -2237,6 +2642,7 @@ void setup() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setOutputPower((float)cfg.txPower);
   WiFi.setAutoReconnect(true);
   startAp();
 
@@ -2244,10 +2650,14 @@ void setup() {
   ip_napt_enable_no(SOFTAP_IF, cfg.repeater);
   trafficHook();
 
+  MDNS.begin("repeater");
+  MDNS.addService("http", "tcp", 80);
   webInit();
 }
 
 void loop() {
+  if (captiveActive) dnsServer.processNextRequest();
+  MDNS.update();
   server.handleClient();
   buttonsPoll();
   batPoll();

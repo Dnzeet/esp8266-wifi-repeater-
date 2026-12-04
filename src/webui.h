@@ -42,6 +42,7 @@ dl.group dt{color:var(--mute)}dl.group dd{text-align:right;word-break:break-all}
 .remote{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:300px;margin:0 auto 22px}
 .remote button{height:48px;font:inherit;font-weight:600;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:4px;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .remote button:active{background:var(--btn);color:var(--btn-ink)}
+.remote button.dir{font-size:13px;font-weight:500}
 .remote button[data-k=ok]{background:var(--btn);color:var(--btn-ink);border-color:var(--btn)}
 .mirror span{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#7d8f9e;font-size:13px}
 .mirror.off span{display:flex}
@@ -92,9 +93,9 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <section id="over" class="on">
 <div class="mirror" id="mirror"><canvas id="oled" width="128" height="64"></canvas><span>Screen is off</span></div>
 <div class="remote" id="remote" aria-label="Virtual buttons">
-<button data-k="back">Back</button><button data-k="up" aria-label="Up">&#9650;</button><button data-k="home">Home</button>
-<button data-k="left" aria-label="Left">&#9664;</button><button data-k="ok">OK</button><button data-k="right" aria-label="Right">&#9654;</button>
-<span></span><button data-k="down" aria-label="Down">&#9660;</button><span></span>
+<button data-k="back">Back</button><button data-k="up" class="dir" aria-label="Up">up</button><button data-k="home">Home</button>
+<button data-k="left" class="dir" aria-label="Left">left</button><button data-k="ok">OK</button><button data-k="right" class="dir" aria-label="Right">right</button>
+<span></span><button data-k="down" class="dir" aria-label="Down">down</button><span></span>
 </div>
 <div class="tiles">
 <div class="tile"><canvas id="v_sig"></canvas><div class="tl">Signal</div><div class="ts" id="s_sig">-</div></div>
@@ -121,13 +122,26 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <h2>Join a network</h2>
 <label>Network name<input id="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
 <label>Password<div class="inp"><input id="pass" type="password" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty for an open network"><button type="button" class="btn" id="eye">Show</button></div></label>
-<div class="row"><button class="btn pri" id="join">Connect</button><span id="cmsg" class="hint" style="margin:0"></span></div>
+<div class="row"><button class="btn pri" id="join">Connect</button><button class="btn" id="discBtn" hidden>Disconnect</button><span id="cmsg" class="hint" style="margin:0"></span></div>
+<h2>Upstream IP</h2>
+<label class="chk"><input type="checkbox" id="staStatic">Use static IP for upstream Wi-Fi</label>
+<div id="staWrap" hidden>
+<div class="grid" style="grid-template-columns:repeat(2,1fr)">
+<label>IP address<input id="staIp" inputmode="decimal" placeholder="e.g. 192.168.1.50" autocomplete="off" spellcheck="false"></label>
+<label>Gateway<input id="staGw" inputmode="decimal" placeholder="e.g. 192.168.1.1" autocomplete="off" spellcheck="false"></label>
+<label>Subnet mask<input id="staMask" inputmode="decimal" placeholder="255.255.255.0" autocomplete="off" spellcheck="false"></label>
+<label>DNS<input id="staDns" inputmode="decimal" placeholder="e.g. 1.1.1.1" autocomplete="off" spellcheck="false"></label>
+</div>
+<button type="button" class="btn" id="saveSta">Save IP settings</button>
+</div>
 </section>
 
 <section id="ap">
 <label>Network name<input id="apSsid" maxlength="32" autocomplete="off" spellcheck="false"></label>
-<label>Password<input id="apPass" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false">
-<p class="hint">8 to 63 characters. Leave empty to make the network open.</p></label>
+<label>Password<div class="inp"><input id="apPass" type="password" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty to keep current"><button type="button" class="btn" id="apEye">Show</button></div>
+<p class="hint">8 to 63 characters.</p></label>
+<label class="chk"><input type="checkbox" id="apOpen">Open access point (no password)</label>
+<label style="margin-top:16px">Access point IP<input id="apIp" inputmode="decimal" placeholder="192.168.4.1" autocomplete="off" spellcheck="false"></label>
 <label>Maximum clients<select id="maxc"></select></label>
 <label>DNS for connected devices<select id="dnsMode"><option value="0">Same as upstream (auto)</option><option value="1">Cloudflare 1.1.1.1</option><option value="2">Google 8.8.8.8</option><option value="3">Quad9 9.9.9.9</option><option value="4">AdGuard 94.140.14.14 (blocks ads)</option><option value="5">Custom</option></select>
 <p class="hint">Devices pick up a changed DNS when they reconnect or renew their address.</p></label>
@@ -135,6 +149,7 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <label class="chk"><input type="checkbox" id="apHidden">Hide network name</label>
 <label class="chk" style="margin-top:12px"><input type="checkbox" id="apSetupOpen">Keep the access point open until connected</label>
 <p class="hint">While there is no upstream connection (at startup, or after the link is lost for a while) the access point has no password so you can reach this page. Once connected it switches to the password above and nearby clients must reconnect.</p>
+<label class="chk" style="margin-top:12px"><input type="checkbox" id="captivePortal">Enable captive portal during setup</label>
 <div class="row" style="margin-top:20px"><button class="btn pri" id="saveAp">Save changes</button></div>
 <p class="hint">Saving restarts the access point. Reconnect to it afterwards.</p>
 </section>
@@ -165,8 +180,21 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 
 <h2>Pins</h2>
 <div class="grid" id="pins"></div>
-<p class="hint">GPIO numbers, not board labels (D1 mini: D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13, D8=15, RX=3). Use -1 to disable. Buttons connect the pin to GND. Pin changes restart the device.</p>
+<p class="hint">GPIO numbers, not board labels (D1 mini: D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13, D8=15, RX=3). Use -1 to disable. Set both SDA and SCL to -1 for headless mode. Buttons connect the pin to GND. Pin changes restart the device.</p>
+
+<h2>Radio &amp; Security</h2>
+<label>Wi-Fi TX power <span class="out" id="txv"></span><input type="range" id="txPower" min="10" max="20" step="1"></label>
+<label>Web UI admin password (username: admin)<div class="inp"><input id="uiPass" type="password" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty to keep current"><button type="button" class="btn" id="uiEye">Show</button></div></label>
+<label class="chk"><input type="checkbox" id="uiPassClear">Disable Web UI password</label>
 <div class="row" style="margin-top:20px"><button class="btn pri" id="saveDev">Save changes</button></div>
+
+<h2>Firmware Update (OTA)</h2>
+<div class="row"><input type="file" id="otaFile" accept=".bin" style="flex:1;margin:0"><button type="button" class="btn" id="otaBtn">Upload .bin</button></div>
+<p class="hint" id="otaMsg">Upload a compiled .bin firmware image.</p>
+
+<h2>Backup &amp; Restore</h2>
+<div class="row"><button type="button" class="btn" id="backupBtn">Download backup</button></div>
+<div class="row" style="margin-top:10px"><input type="file" id="restoreFile" accept=".json" style="flex:1;margin:0"><button type="button" class="btn" id="restoreBtn">Restore</button></div>
 
 <h2>System</h2>
 <div class="row"><button class="btn" id="reboot">Restart</button><button class="btn dan" id="factory">Reset settings</button></div>
@@ -184,11 +212,12 @@ const bars=r=>{const n=r>=-55?4:r>=-65?3:r>=-75?2:r>=-85?1:0;let s='<svg width="
 for(let i=0;i<4;i++){const h=3+i*3;s+='<rect x="'+i*4+'" y="'+(12-h)+'" width="3" height="'+h+'" fill="currentColor" opacity="'+(i<n?1:.25)+'"/>'}return s+'</svg>'};
 const upt=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'d '+h+'h '+m+'m':h?h+'h '+m+'m':m+'m '+s%60+'s'};
 const rate=k=>k<1000?k+' kbps':(k/1000).toFixed(1)+' Mbps';
+const bytesFmt=b=>b<1024?b+' B':b<1048576?(b/1024).toFixed(1)+' KB':(b/1048576).toFixed(1)+' MB';
 const qual=r=>r>=-55?'Excellent':r>=-65?'Good':r>=-75?'Fair':'Weak';
 
 $$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('on',x===b));
 $$('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
-if(b.dataset.t==='ap'||b.dataset.t==='dev')loadCfg();if(b.dataset.t==='conn')loadSaved();if(b.dataset.t==='over'){mirror();drawHist()}});
+if(b.dataset.t==='ap'||b.dataset.t==='dev'||b.dataset.t==='conn')loadCfg();if(b.dataset.t==='conn')loadSaved();if(b.dataset.t==='over'){mirror();drawHist()}});
 
 /* dot-matrix readouts, same 5x7 grid as the OLED */
 const G={'0':[62,81,73,69,62],'1':[0,66,127,64,0],'2':[66,97,81,73,70],'3':[33,65,69,75,49],'4':[24,20,18,127,16],'5':[39,69,69,69,57],'6':[60,74,73,73,48],'7':[1,113,9,5,3],'8':[54,73,73,73,54],'9':[6,73,73,41,30],
@@ -198,7 +227,7 @@ for(let i=0;i<n;i++){const g=G[str[i]]||G[' '];for(let c=0;c<5;c++)for(let r=0;r
 
 /* live copy of the OLED */
 const cx=$('#oled').getContext('2d'),img=cx.createImageData(128,64);
-async function mirror(){if(!$('#over').classList.contains('on'))return;
+async function mirror(){if(document.hidden||!$('#over').classList.contains('on'))return;
 try{const j=await api('/api/screen');$('#mirror').classList.toggle('off',!j.on);if(j.buf.length!==2048)return;
 for(let p=0;p<8;p++)for(let x=0;x<128;x++){const v=parseInt(j.buf.substr((p*128+x)*2,2),16);
 for(let k=0;k<8;k++){const o=((p*8+k)*128+x)*4,on=(v>>k)&1;img.data[o]=on?207:4;img.data[o+1]=on?233:8;img.data[o+2]=on?255:12;img.data[o+3]=255}}
@@ -243,7 +272,8 @@ $('#ledNow').textContent='Showing now: '+s.led;
 const it=s.inet==='online'?'Online, '+s.ping+' ms, DNS '+s.dnsMs+' ms':s.inet==='nodns'?'Reachable, but DNS is not answering':s.inet==='offline'?'No internet':c?'Checking...':'Not connected';
 const sp=s.speedState===1?' | Testing...':s.speedState===2?' | '+(s.speedKbps/1000).toFixed(1)+' Mbps down':s.speedState===3?' | Speed test failed'+(s.speedMsg?' ('+s.speedMsg+')':''):'';
 $('#inetTxt').textContent=it+sp;$('#speedBtn').disabled=!c||s.speedState===1;
-$('#trafTxt').textContent=c?'Down '+rate(s.dlKbps)+', up '+rate(s.ulKbps):'-';
+$('#discBtn').hidden=!c;
+$('#trafTxt').textContent=c?'Down '+rate(s.dlKbps)+', up '+rate(s.ulKbps)+' (Total: '+bytesFmt(s.dlBytes||0)+' / '+bytesFmt(s.ulBytes||0)+')':'-';
 $('#batRead').textContent=s.batPresent?(s.batMv/1000).toFixed(2)+' V, '+s.batPct+'%, raw '+s.adcRaw:'No battery detected, raw '+s.adcRaw;
 if($('#over').classList.contains('on')){const k=await api('/api/clients');
 $('#cl').innerHTML=k.list.length?k.list.map(d=>'<li class="gr"><span>'+esc(d.ip)+'</span><span class="mono">'+esc(d.mac)+'</span></li>').join(''):'<li class="gr"><span class="mono">No devices connected</span></li>'}
@@ -260,6 +290,11 @@ try{await api('/api/scan',{});for(let i=0;i<25;i++){await sleep(900);const j=awa
 busy=false;$('#scan').disabled=false;drawNets()}
 $('#scan').onclick=scan;
 $('#eye').onclick=()=>{const p=$('#pass'),h=p.type==='password';p.type=h?'text':'password';$('#eye').textContent=h?'Hide':'Show'};
+$('#apEye').onclick=()=>{const p=$('#apPass'),h=p.type==='password';p.type=h?'text':'password';$('#apEye').textContent=h?'Hide':'Show'};
+$('#uiEye').onclick=()=>{const p=$('#uiPass'),h=p.type==='password';p.type=h?'text':'password';$('#uiEye').textContent=h?'Hide':'Show'};
+$('#discBtn').onclick=async()=>{try{await api('/api/disconnect',{});toast('Disconnected');refresh()}catch(e){toast(e.message,1)}};
+$('#staStatic').onchange=()=>{$('#staWrap').hidden=!$('#staStatic').checked};
+$('#saveSta').onclick=async()=>{try{await api('/api/config',{staStatic:$('#staStatic').checked?1:0,staIp:$('#staIp').value,staGw:$('#staGw').value,staMask:$('#staMask').value,staDns:$('#staDns').value});toast('Static IP settings saved')}catch(e){toast(e.message,1)}};
 $('#join').onclick=async()=>{const ssid=$('#ssid').value.trim(),pass=$('#pass').value;
 if(!ssid)return toast('Enter a network name',1);if(pass&&pass.length<8)return toast('Password must be at least 8 characters',1);
 const m=$('#cmsg');try{await api('/api/connect',{ssid:ssid,pass:pass});m.textContent='Connecting...';
@@ -284,24 +319,42 @@ $('#maxc').innerHTML=[1,2,3,4,5,6,7,8].map(n=>'<option>'+n+'</option>').join('')
 $('#ledCount').innerHTML=[1,2,3,4,5,6,7,8].map(n=>'<option>'+n+'</option>').join('');
 $('#bri').oninput=()=>$('#briv').textContent=$('#bri').value+'%';
 $('#ledBright').oninput=()=>$('#ledv').textContent=$('#ledBright').value+'%';
+$('#txPower').oninput=()=>$('#txv').textContent=$('#txPower').value+' dBm';
 async function loadCfg(){try{const c=await api('/api/config');
-$('#apSsid').value=c.apSsid;$('#apPass').value=c.apPass;$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#maxc').value=c.maxClients;
+$('#apSsid').value=c.apSsid;$('#apPass').value='';$('#apPass').placeholder=c.apPassSet?'Leave empty to keep current':'No password set';$('#apOpen').checked=!c.apPassSet;
+$('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#maxc').value=c.maxClients;
+$('#staStatic').checked=!!c.staStatic;$('#staWrap').hidden=!c.staStatic;$('#staIp').value=c.staIp||'';$('#staGw').value=c.staGw||'';$('#staMask').value=c.staMask||'';$('#staDns').value=c.staDns||'';
 $('#bri').value=c.brightness;$('#briv').textContent=c.brightness+'%';$('#tmo').value=c.timeout;$('#flip').checked=!!c.flip;
 $('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;$('#adcFullMv').value=c.adcFullMv;
+$('#txPower').value=c.txPower||20;$('#txv').textContent=($('#txPower').value)+' dBm';
+$('#uiPass').value='';$('#uiPass').placeholder=c.uiPassSet?'Password set (leave empty to keep)':'Not set (open)';$('#uiPassClear').checked=false;
 PINS.forEach(k=>$('#p_'+k[0]).value=c.pins[k[0]])}catch(e){toast(e.message,1)}}
 const pk=k=>'p'+k[0].toUpperCase()+k.slice(1);
-$('#saveAp').onclick=async()=>{try{const r=await api('/api/config',{apSsid:$('#apSsid').value,apPass:$('#apPass').value,apHidden:$('#apHidden').checked?1:0,apSetupOpen:$('#apSetupOpen').checked?1:0,maxClients:$('#maxc').value,dnsMode:$('#dnsMode').value,dnsCustom:$('#dnsCustom').value});
-toast(r.apRestart?'Saved. The access point is restarting.':'Saved')}catch(e){toast(e.message,1)}};
+$('#saveAp').onclick=async()=>{try{const b={apSsid:$('#apSsid').value,apOpen:$('#apOpen').checked?1:0,apIp:$('#apIp').value,apHidden:$('#apHidden').checked?1:0,apSetupOpen:$('#apSetupOpen').checked?1:0,captivePortal:$('#captivePortal').checked?1:0,maxClients:$('#maxc').value,dnsMode:$('#dnsMode').value,dnsCustom:$('#dnsCustom').value};
+if(!$('#apOpen').checked&&$('#apPass').value)b.apPass=$('#apPass').value;
+const r=await api('/api/config',b);$('#apPass').value='';toast(r.apRestart?'Saved. The access point is restarting.':'Saved')}catch(e){toast(e.message,1)}};
 $('#saveDev').onclick=async()=>{const b={brightness:$('#bri').value,timeout:$('#tmo').value,flip:$('#flip').checked?1:0,
-ledMode:$('#ledMode').value,pingLed:$('#pingLed').checked?1:0,ledBright:$('#ledBright').value,ledCount:$('#ledCount').value,adcFullMv:$('#adcFullMv').value};
+ledMode:$('#ledMode').value,pingLed:$('#pingLed').checked?1:0,ledBright:$('#ledBright').value,ledCount:$('#ledCount').value,adcFullMv:$('#adcFullMv').value,txPower:$('#txPower').value,uiPassClear:$('#uiPassClear').checked?1:0};
+if(!$('#uiPassClear').checked&&$('#uiPass').value)b.uiPass=$('#uiPass').value;
 PINS.forEach(k=>{const v=$('#p_'+k[0]).value;b[pk(k[0])]=v===''?-1:v});
-try{const r=await api('/api/config',b);toast(r.restart?'Saved. Restarting to apply pins.':'Saved')}catch(e){toast(e.message,1)}};
+try{const r=await api('/api/config',b);$('#uiPass').value='';toast(r.restart?'Saved. Restarting to apply pins.':'Saved')}catch(e){toast(e.message,1)}};
+$('#otaBtn').onclick=async()=>{const f=$('#otaFile').files[0];if(!f)return toast('Select a .bin file first',1);
+const fd=new FormData();fd.append('firmware',f);$('#otaBtn').disabled=true;$('#otaMsg').textContent='Uploading... Do not power off.';
+try{const r=await fetch('/api/update',{method:'POST',body:fd});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Update failed');
+$('#otaMsg').textContent='Updated! Device is restarting...';toast('Firmware updated')}catch(e){$('#otaMsg').textContent=e.message;toast(e.message,1)}$('#otaBtn').disabled=false};
+$('#backupBtn').onclick=()=>{location.href='/api/backup'};
+$('#restoreBtn').onclick=async()=>{const f=$('#restoreFile').files[0];if(!f)return toast('Select a backup .json file first',1);
+try{const c=JSON.parse(await f.text());const b={};
+['apSsid','apPass','uiPass','apHidden','apSetupOpen','captivePortal','maxClients','brightness','timeout','flip','ledMode','ledBright','ledCount','pingLed','adcFullMv','txPower','staStatic','staIp','staGw','staMask','staDns','apIp','dnsMode','dnsCustom','pUp','pDown','pLeft','pRight','pOk','pBack','pSda','pScl','pLed'].forEach(k=>{if(c[k]!==undefined)b[k]=c[k]});
+if(!c.apPass)b.apOpen=1;if(!c.uiPass)b.uiPassClear=1;
+if(Array.isArray(c.saved)){b.hasSaved=1;c.saved.forEach((x,i)=>{b['s'+i]=x.ssid;b['p'+i]=x.pass||''})}
+const r=await api('/api/restore',b);toast(r.restart?'Restored. Restarting...':'Backup restored');loadCfg();loadSaved()}catch(e){toast(e.message,1)}};
 $('#calBtn').onclick=async()=>{const v=parseFloat($('#calV').value);if(!(v>=2&&v<=30))return toast('Enter the measured voltage in volts',1);
 try{await api('/api/battery/cal',{mv:Math.round(v*1000)});toast('Calibrated');$('#calV').value='';loadCfg()}catch(e){toast(e.message,1)}};
 $('#reboot').onclick=async()=>{if(!confirm('Restart the device?'))return;try{await api('/api/reboot',{})}catch(e){}toast('Restarting')};
 $('#factory').onclick=async()=>{if(!confirm('Erase all settings, including the saved network?'))return;try{await api('/api/factory',{})}catch(e){}toast('Settings erased. Restarting')};
 
 window.addEventListener('resize',drawHist);
-loadSaved();refresh();mirror();setInterval(refresh,2000);setInterval(mirror,1000);
+loadSaved();refresh();mirror();setInterval(refresh,2500);setInterval(mirror,1500);
 </script></body></html>
 )HTML";
