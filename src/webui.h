@@ -175,7 +175,7 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <h2>Battery</h2>
 <ul class="group" style="margin-bottom:16px"><li class="gr"><span>Reading</span><span id="batRead">-</span></li></ul>
 <label>Resistor setup on A0<select id="batPreset"><option value="7400">100k + 100k divider (Default, 7400 mV)</option><option value="4200">100k series only (4200 mV)</option><option value="5200">200k series (5200 mV)</option><option value="custom">Custom</option></select></label>
-<label id="adcCustomWrap" hidden>Voltage that reads as full scale on A0 (mV)<input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"></label>
+<label id="adcCustomWrap" hidden>Voltage that reads as full scale on A0 (mV)<div class="inp"><input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"><button type="button" class="btn" id="saveAdcBtn">Save</button></div></label>
 <label>Optional calibration (V)<div class="inp"><input id="calV" type="number" step="0.01" min="2" max="30" inputmode="decimal" placeholder="e.g. 3.92"><button type="button" class="btn" id="calBtn">Calibrate</button><button type="button" class="btn" id="calFullBtn">Full (4.20V)</button></div>
 <p class="hint">Ready to use out of the box with a 100k + 100k divider. If you want to fine-tune, either enter a multimeter voltage and press Calibrate, or charge to 100% and press Full (4.20V).</p></label>
 
@@ -351,7 +351,9 @@ try{const c=JSON.parse(await f.text());const b={};
 if(!c.apPass)b.apOpen=1;if(!c.uiPass)b.uiPassClear=1;
 if(Array.isArray(c.saved)){b.hasSaved=1;c.saved.forEach((x,i)=>{b['s'+i]=x.ssid;b['p'+i]=x.pass||''})}
 const r=await api('/api/restore',b);toast(r.restart?'Restored. Restarting...':'Backup restored');loadCfg();loadSaved()}catch(e){toast(e.message,1)}};
-$('#batPreset').onchange=()=>{const v=$('#batPreset').value;$('#adcCustomWrap').hidden=v!=='custom';if(v!=='custom')$('#adcFullMv').value=v};
+$('#batPreset').onchange=async()=>{const v=$('#batPreset').value;$('#adcCustomWrap').hidden=v!=='custom';
+if(v!=='custom'){$('#adcFullMv').value=v;try{await api('/api/config',{adcFullMv:v});toast('Resistor setup saved')}catch(e){toast(e.message,1)}}};
+$('#saveAdcBtn').onclick=async()=>{try{await api('/api/config',{adcFullMv:$('#adcFullMv').value});toast('Saved')}catch(e){toast(e.message,1)}};
 $('#calBtn').onclick=async()=>{const v=parseFloat($('#calV').value);if(!(v>=2&&v<=30))return toast('Enter the measured voltage in volts',1);
 try{await api('/api/battery/cal',{mv:Math.round(v*1000)});toast('Calibrated');$('#calV').value='';loadCfg()}catch(e){toast(e.message,1)}};
 $('#calFullBtn').onclick=async()=>{if(!confirm('Calibrate current battery reading as 4.20V (fully charged)?'))return;
