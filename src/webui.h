@@ -174,9 +174,10 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 
 <h2>Battery</h2>
 <ul class="group" style="margin-bottom:16px"><li class="gr"><span>Reading</span><span id="batRead">-</span></li></ul>
-<label>Voltage that reads as full scale on A0 (mV)<input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"></label>
-<label>Calibrate from a multimeter reading (V)<div class="inp"><input id="calV" type="number" step="0.01" min="2" max="30" inputmode="decimal" placeholder="e.g. 3.92"><button type="button" class="btn" id="calBtn">Calibrate</button></div>
-<p class="hint">Measure the battery voltage, type it here and press Calibrate. Do it with the battery connected and the device on.</p></label>
+<label>Resistor setup on A0<select id="batPreset"><option value="7400">100k + 100k divider (Default, 7400 mV)</option><option value="4200">100k series only (4200 mV)</option><option value="5200">200k series (5200 mV)</option><option value="custom">Custom</option></select></label>
+<label id="adcCustomWrap" hidden>Voltage that reads as full scale on A0 (mV)<input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"></label>
+<label>Optional calibration (V)<div class="inp"><input id="calV" type="number" step="0.01" min="2" max="30" inputmode="decimal" placeholder="e.g. 3.92"><button type="button" class="btn" id="calBtn">Calibrate</button><button type="button" class="btn" id="calFullBtn">Full (4.20V)</button></div>
+<p class="hint">Ready to use out of the box with a 100k + 100k divider. If you want to fine-tune, either enter a multimeter voltage and press Calibrate, or charge to 100% and press Full (4.20V).</p></label>
 
 <h2>Pins</h2>
 <div class="grid" id="pins"></div>
@@ -325,7 +326,8 @@ $('#apSsid').value=c.apSsid;$('#apPass').value='';$('#apPass').placeholder=c.apP
 $('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#maxc').value=c.maxClients;
 $('#staStatic').checked=!!c.staStatic;$('#staWrap').hidden=!c.staStatic;$('#staIp').value=c.staIp||'';$('#staGw').value=c.staGw||'';$('#staMask').value=c.staMask||'';$('#staDns').value=c.staDns||'';
 $('#bri').value=c.brightness;$('#briv').textContent=c.brightness+'%';$('#tmo').value=c.timeout;$('#flip').checked=!!c.flip;
-$('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;$('#adcFullMv').value=c.adcFullMv;
+$('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;
+const bp=['7400','4200','5200'].includes(String(c.adcFullMv))?String(c.adcFullMv):'custom';$('#batPreset').value=bp;$('#adcCustomWrap').hidden=bp!=='custom';$('#adcFullMv').value=c.adcFullMv;
 $('#txPower').value=c.txPower||20;$('#txv').textContent=($('#txPower').value)+' dBm';
 $('#uiPass').value='';$('#uiPass').placeholder=c.uiPassSet?'Password set (leave empty to keep)':'Not set (open)';$('#uiPassClear').checked=false;
 PINS.forEach(k=>$('#p_'+k[0]).value=c.pins[k[0]])}catch(e){toast(e.message,1)}}
@@ -349,8 +351,11 @@ try{const c=JSON.parse(await f.text());const b={};
 if(!c.apPass)b.apOpen=1;if(!c.uiPass)b.uiPassClear=1;
 if(Array.isArray(c.saved)){b.hasSaved=1;c.saved.forEach((x,i)=>{b['s'+i]=x.ssid;b['p'+i]=x.pass||''})}
 const r=await api('/api/restore',b);toast(r.restart?'Restored. Restarting...':'Backup restored');loadCfg();loadSaved()}catch(e){toast(e.message,1)}};
+$('#batPreset').onchange=()=>{const v=$('#batPreset').value;$('#adcCustomWrap').hidden=v!=='custom';if(v!=='custom')$('#adcFullMv').value=v};
 $('#calBtn').onclick=async()=>{const v=parseFloat($('#calV').value);if(!(v>=2&&v<=30))return toast('Enter the measured voltage in volts',1);
 try{await api('/api/battery/cal',{mv:Math.round(v*1000)});toast('Calibrated');$('#calV').value='';loadCfg()}catch(e){toast(e.message,1)}};
+$('#calFullBtn').onclick=async()=>{if(!confirm('Calibrate current battery reading as 4.20V (fully charged)?'))return;
+try{await api('/api/battery/cal',{mv:4200});toast('Calibrated as 4.20V');loadCfg()}catch(e){toast(e.message,1)}};
 $('#reboot').onclick=async()=>{if(!confirm('Restart the device?'))return;try{await api('/api/reboot',{})}catch(e){}toast('Restarting')};
 $('#factory').onclick=async()=>{if(!confirm('Erase all settings, including the saved network?'))return;try{await api('/api/factory',{})}catch(e){}toast('Settings erased. Restarting')};
 
