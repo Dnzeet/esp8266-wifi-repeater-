@@ -271,7 +271,7 @@ $('#kv').innerHTML=kv.map(r=>'<dt>'+r[0]+'</dt><dd>'+esc(r[1])+'</dd>').join('')
 $('#ver').textContent='Firmware '+s.fw;
 $('#ledNow').textContent='Showing now: '+s.led;
 const it=s.inet==='online'?'Online, '+s.ping+' ms, DNS '+s.dnsMs+' ms':s.inet==='nodns'?'Reachable, but DNS is not answering':s.inet==='offline'?'No internet':c?'Checking...':'Not connected';
-const sp=s.speedState===1?' | Testing...':s.speedState===2?' | '+(s.speedKbps/1000).toFixed(1)+' Mbps down':s.speedState===3?' | Speed test failed'+(s.speedMsg?' ('+s.speedMsg+')':''):'';
+const sp=s.speedState===1?(s.speedPhase?' | Testing upload...':' | Testing download...'):s.speedState===2?' | '+(s.speedKbps/1000).toFixed(1)+' Mbps down, '+(s.speedUlKbps/1000).toFixed(1)+' Mbps up':s.speedState===3?' | Speed test failed'+(s.speedMsg?' ('+s.speedMsg+')':''):'';
 $('#inetTxt').textContent=it+sp;$('#speedBtn').disabled=!c||s.speedState===1;
 $('#discBtn').hidden=!c;
 $('#trafTxt').textContent=c?'Down '+rate(s.dlKbps)+', up '+rate(s.ulKbps)+' (Total: '+bytesFmt(s.dlBytes||0)+' / '+bytesFmt(s.ulBytes||0)+')':'-';

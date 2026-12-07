@@ -319,8 +319,8 @@ static uint16_t pingMs = 0, dnsMs = 0;
 static uint32_t inetNext = 0;
 static uint8_t speedState = 0;  // 0 none, 1 running, 2 done, 3 failed
 static bool speedPending = false;
-static uint32_t speedKbps = 0, speedLiveKbps = 0;
-static uint8_t speedPct = 0;
+static uint32_t speedKbps = 0, speedUlKbps = 0, speedLiveKbps = 0;
+static uint8_t speedPct = 0, speedPhase = 0;  // 0 download, 1 upload
 static char speedMsg[24];
 static bool builtinActive = false;
 static uint32_t builtinChangedAt = 0;
@@ -1476,24 +1476,28 @@ static void drawSaved() {
 
 static void drawSpeed() {
   header("Speed test");
-  char b[24];
-  if (speedState == 1 || speedState == 2) {
-    uint32_t k = speedState == 1 ? speedLiveKbps : speedKbps;
-    snprintf(b, sizeof(b), "%u.%u", (unsigned)(k / 1000), (unsigned)((k % 1000) / 100));
+  char b[32];
+  if (speedState == 1) {
+    snprintf(b, sizeof(b), "%u.%u", (unsigned)(speedLiveKbps / 1000), (unsigned)((speedLiveKbps % 1000) / 100));
     oled->setFont(F_BIG);
     int w = oled->getStrWidth(b);
     oled->drawStr(4, 31, b);
     oled->setFont(F_SM);
-    oled->drawStr(8 + w, 31, "Mbps down");
-    if (speedState == 1) {
-      oled->drawFrame(4, 38, 120, 7);
-      oled->drawBox(6, 40, (116 * speedPct) / 100, 3);
-      oled->drawStr(4, 61, "Measuring download...");
-    } else {
-      snprintf(b, sizeof(b), "Ping %u ms   DNS %u ms", (unsigned)pingMs, (unsigned)dnsMs);
-      oled->drawStr(4, 46, b);
-      oled->drawStr(4, 61, "OK to run again");
-    }
+    oled->drawStr(8 + w, 31, speedPhase ? "Mbps up" : "Mbps down");
+    oled->drawFrame(4, 38, 120, 7);
+    oled->drawBox(6, 40, (116 * speedPct) / 100, 3);
+    oled->drawStr(4, 61, speedPhase ? "Measuring upload..." : "Measuring download...");
+  } else if (speedState == 2) {
+    oled->setFont(F_BIG);
+    snprintf(b, sizeof(b), "DL %u.%u", (unsigned)(speedKbps / 1000), (unsigned)((speedKbps % 1000) / 100));
+    oled->drawStr(4, 28, b);
+    snprintf(b, sizeof(b), "UL %u.%u", (unsigned)(speedUlKbps / 1000), (unsigned)((speedUlKbps % 1000) / 100));
+    oled->drawStr(66, 28, b);
+    oled->setFont(F_SM);
+    oled->drawStr(4, 38, "Mbps");
+    snprintf(b, sizeof(b), "Ping %u ms   DNS %u ms", (unsigned)pingMs, (unsigned)dnsMs);
+    oled->drawStr(4, 49, b);
+    oled->drawStr(4, 61, "OK to run again");
   } else if (speedState == 3) {
     oled->setFont(F_UI);
     oled->drawStr(4, 30, "Test failed");
@@ -1502,9 +1506,9 @@ static void drawSpeed() {
     oled->drawStr(4, 61, "OK to retry");
   } else {
     oled->setFont(F_UI);
-    oled->drawStr(4, 30, "Download speed");
+    oled->drawStr(4, 30, "Download & upload");
     oled->setFont(F_SM);
-    oled->drawStr(4, 42, "Uses up to about 6 MB");
+    oled->drawStr(4, 42, "Uses up to about 7 MB");
     oled->drawStr(4, 61, "OK to start");
   }
 }
@@ -1930,7 +1934,9 @@ static void hStatus() {
   o += ",\"ping\":"; o += (int)pingMs;
   o += ",\"dnsMs\":"; o += (int)dnsMs;
   o += ",\"speedState\":"; o += (int)speedState;
+  o += ",\"speedPhase\":"; o += (int)speedPhase;
   o += ",\"speedKbps\":"; o += (uint32_t)speedKbps;
+  o += ",\"speedUlKbps\":"; o += (uint32_t)speedUlKbps;
   o += ",\"dlKbps\":"; o += (uint32_t)dlKbps;
   o += ",\"ulKbps\":"; o += (uint32_t)ulKbps;
   o += ",\"dlBytes\":"; jU64(o, totalToClients);
@@ -2607,20 +2613,75 @@ static bool speedTry(const char *host0, const char *path0, uint32_t &kbps) {
   return false;
 }
 
+// Plain-HTTP upload test to Cloudflare over port 80.
+static bool speedTryUpload(uint32_t &kbps) {
+  if (speedAbort) return false;
+  IPAddress ip;
+  if (!WiFi.hostByName("speed.cloudflare.com", ip, 2000)) return false;
+  pumpUi();
+  WiFiClient c;
+  c.setTimeout(2000);
+  if (!c.connect(ip, 80)) return false;
+  c.setNoDelay(true);
+  const uint32_t targetBytes = 1500000UL;
+  c.print(String("POST /__up HTTP/1.1\r\nHost: speed.cloudflare.com\r\nContent-Type: application/octet-stream\r\nContent-Length: ") +
+          targetBytes + "\r\nConnection: close\r\n\r\n");
+
+  static uint8_t ubuf[1024];
+  memset(ubuf, 'A', sizeof(ubuf));
+  uint32_t bytes = 0, t0 = millis(), lastUi = t0;
+  while (c.connected() && bytes < targetBytes && millis() - t0 < 5000 && !speedAbort) {
+    uint32_t rem = targetBytes - bytes;
+    size_t chunk = rem > sizeof(ubuf) ? sizeof(ubuf) : (size_t)rem;
+    size_t w = c.write(ubuf, chunk);
+    if (w > 0) bytes += w;
+    else delay(1);
+    uint32_t now = millis();
+    if (now - lastUi > 300) {
+      lastUi = now;
+      uint32_t el = now - t0;
+      if (el > 0) speedLiveKbps = (uint32_t)((uint64_t)bytes * 8 / el);
+      uint32_t pc = el * 100 / 5000;
+      speedPct = (uint8_t)(pc > 100 ? 100 : pc);
+      dirty = true;
+      pumpUi();
+      uiDraw();
+    }
+    yield();
+  }
+  uint32_t ms = millis() - t0;
+  c.stop();
+  if (speedAbort || ms < 200 || bytes < 16384) return false;
+  kbps = (uint32_t)((uint64_t)bytes * 8 / ms);
+  return true;
+}
+
 static void speedRun() {
   speedPending = false;
   speedAbort = false;
   speedState = 1;
+  speedPhase = 0;
   speedLiveKbps = 0;
   speedPct = 0;
   speedMsg[0] = 0;
   dirty = true;
   uiDraw();
-  uint32_t k = 0, began = millis();
+  uint32_t k = 0, uk = 0, began = millis();
   bool ok = false;
   for (int i = 0; i < N_SPEED_SRV && !ok && !speedAbort && millis() - began < 20000; i++) ok = speedTry(SPEED_SRV[i].host, SPEED_SRV[i].path, k);
-  if (ok) { speedKbps = k; speedState = 2; }
-  else speedState = 3;
+  if (ok && !speedAbort) {
+    speedKbps = k;
+    speedPhase = 1;
+    speedLiveKbps = 0;
+    speedPct = 0;
+    dirty = true;
+    uiDraw();
+    speedUlKbps = speedTryUpload(uk) ? uk : 0;
+    speedState = 2;
+  } else {
+    speedState = 3;
+  }
+  speedPhase = 0;
   speedAbort = false;
   inetNext = millis() + 5000;
   dirty = true;
