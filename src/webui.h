@@ -219,7 +219,7 @@ details.card summary::-webkit-details-marker{display:none}
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let tok=localStorage.getItem('rpt_tok')||'',locked=false,started=false;
+let tok=sessionStorage.getItem('rpt_tok')||'',locked=false,started=false;
 function showLock(v){locked=v;$('#lock').hidden=!v;$('#app').hidden=v;if(v)setTimeout(()=>$('#lockPass').focus(),50)}
 async function api(p,b){const h=tok?{'X-Auth':tok}:{};
 const o=b?{method:'POST',headers:{...h,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(b)}:{headers:h};
@@ -358,7 +358,7 @@ $('#saveDev').onclick=async()=>{const b={brightness:$('#bri').value,timeout:$('#
 ledMode:$('#ledMode').value,pingLed:$('#pingLed').checked?1:0,ledBright:$('#ledBright').value,ledCount:$('#ledCount').value,adcFullMv:$('#adcFullMv').value,txPower:$('#txPower').value,uiPassClear:$('#uiPassClear').checked?1:0};
 if(!$('#uiPassClear').checked&&$('#uiPass').value)b.uiPass=$('#uiPass').value;
 PINS.forEach(k=>{const v=$('#p_'+k[0]).value;b[pk(k[0])]=v===''?-1:v});
-try{const r=await api('/api/config',b);if(r.token){tok=r.token;localStorage.setItem('rpt_tok',tok)}$('#uiPass').value='';toast(r.restart?'Saved. Restarting to apply pins.':'Saved');loadCfg()}catch(e){toast(e.message,1)}};
+try{const r=await api('/api/config',b);if(r.token){tok=r.token;sessionStorage.setItem('rpt_tok',tok)}$('#uiPass').value='';toast(r.restart?'Saved. Restarting to apply pins.':'Saved');loadCfg()}catch(e){toast(e.message,1)}};
 $('#otaBtn').onclick=async()=>{const f=$('#otaFile').files[0];if(!f)return toast('Select a .bin file first',1);
 const fd=new FormData();fd.append('firmware',f);$('#otaBtn').disabled=true;$('#otaMsg').textContent='Uploading... Do not power off.';
 try{const r=await fetch('/api/update',{method:'POST',headers:tok?{'X-Auth':tok}:{},body:fd});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Update failed');
@@ -384,10 +384,10 @@ $('#factory').onclick=async()=>{if(!confirm('Erase all settings, including the s
 $('#lockEye').onclick=()=>{const p=$('#lockPass'),h=p.type==='password';p.type=h?'text':'password';$('#lockEye').textContent=h?'Hide':'Show'};
 async function unlock(){try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({pass:$('#lockPass').value})});
 const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Wrong password');
-tok=j.token||'';localStorage.setItem('rpt_tok',tok);$('#lockPass').value='';showLock(false);boot()}catch(e){toast(e.message,1)}}
+tok=j.token||'';sessionStorage.setItem('rpt_tok',tok);$('#lockPass').value='';showLock(false);boot()}catch(e){toast(e.message,1)}}
 $('#lockBtn').onclick=unlock;
 $('#lockPass').onkeydown=e=>{if(e.key==='Enter')unlock()};
-$('#lockOut').onclick=async()=>{try{await api('/api/logout',{})}catch(e){}tok='';localStorage.removeItem('rpt_tok');showLock(true)};
+$('#lockOut').onclick=async()=>{try{await api('/api/logout',{})}catch(e){}tok='';sessionStorage.removeItem('rpt_tok');showLock(true)};
 
 function boot(){if(started){refresh();mirror();return}started=true;loadSaved();refresh();mirror();setInterval(()=>{if(!locked)refresh()},2500);setInterval(()=>{if(!locked)mirror()},1500)}
 (async()=>{try{const a=await api('/api/auth');$('#lockOut').hidden=!a.passSet;if(a.locked)showLock(true);else{showLock(false);boot()}}catch(e){showLock(false);boot()}})();
