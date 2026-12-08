@@ -401,7 +401,7 @@ static const uint8_t IC_INFO[] PROGMEM = {0x3c, 0x42, 0x99, 0x81, 0x99, 0x99, 0x
 static const uint8_t IC_X[] PROGMEM = {0x81, 0xc3, 0x66, 0x3c, 0x3c, 0x66, 0xc3, 0x81};
 static const uint8_t IC_REFRESH[] PROGMEM = {0x3c, 0x42, 0xe1, 0x41, 0x01, 0x42, 0x3c, 0x00};
 static const uint8_t IC_STAR[] PROGMEM = {0x18, 0x18, 0xff, 0x7e, 0x3c, 0x66, 0x42, 0x00};
-static const uint8_t IC_GLOBE[] PROGMEM = {0x3c, 0x5a, 0x99, 0xff, 0x99, 0x5a, 0x3c, 0x00};
+static const uint8_t IC_GLOBE[] PROGMEM = {0x3c, 0x42, 0x99, 0xff, 0x99, 0x42, 0x3c, 0x00};
 static const uint8_t IC_BOLT[] PROGMEM = {0x30, 0x18, 0x0c, 0x7e, 0x18, 0x0c, 0x06, 0x00};
 
 static void applyBrightness() {
@@ -598,6 +598,8 @@ static uint64_t totalToClients = 0, totalFromClients = 0;
 static netif_linkoutput_fn origOut = nullptr;
 static netif_input_fn origIn = nullptr;
 static uint32_t dlKbps = 0, ulKbps = 0;
+static uint16_t trafHist[28] = {0};
+static uint8_t trafHead = 0;
 
 static err_t IRAM_ATTR hookOut(struct netif *n, struct pbuf *p) {
   bytesToClients += p->tot_len;
@@ -637,6 +639,9 @@ static void trafficTick() {
   pu = u;
   dlKbps = (dlKbps + kd * 2) / 3;
   ulKbps = (ulKbps + ku * 2) / 3;
+  uint32_t tot = dlKbps + ulKbps;
+  trafHist[trafHead] = (uint16_t)(tot > 65535u ? 65535u : tot);
+  trafHead = (trafHead + 1) % 28;
   if (now - hookAt > 3000) { hookAt = now; trafficHook(); }
 }
 
@@ -1023,28 +1028,30 @@ static void drawSplash() {
   oled->drawStr((128 - oled->getStrWidth(v)) / 2, 62, v);
 }
 
-static void drawArrow(int x0, int x1, int y, bool live) {
-  if (live) {
-    int off = (millis() / 110) % 6;
-    for (int x = x0 - 6 + off; x < x1 - 4; x += 6) {
-      int a = x < x0 ? x0 : x;
-      int e = x + 3 > x1 - 4 ? x1 - 4 : x + 3;
-      if (e > a) oled->drawHLine(a, y, e - a);
-    }
-    oled->drawLine(x1 - 4, y - 2, x1, y);
-    oled->drawLine(x1 - 4, y + 2, x1, y);
-  } else {
-    for (int x = x0; x <= x1; x += 4) oled->drawPixel(x, y);
+static void drawMarquee(int x0, int x1, int yb, const char *s) {
+  char clean[40];
+  size_t i = 0;
+  for (; s[i] && i < sizeof(clean) - 1; i++) {
+    uint8_t c = (uint8_t)s[i];
+    clean[i] = (c < 0x20 || c > 0x7e) ? '?' : (char)c;
   }
-}
-
-static void centerText(int cx, int y, const char *s) {
-  oled->drawStr(cx - oled->getStrWidth(s) / 2, y, s);
+  clean[i] = 0;
+  int slotW = x1 - x0 + 1;
+  int w = oled->getStrWidth(clean);
+  oled->setClipWindow(x0, yb - 8, x1, yb + 1);
+  if (w <= slotW) {
+    oled->drawStr(x0, yb, clean);
+  } else {
+    int span = w + 16;
+    int off = (int)((millis() / 90) % span);
+    oled->drawStr(x0 - off, yb, clean);
+    oled->drawStr(x0 - off + span, yb, clean);
+  }
+  oled->setMaxClipWindow();
 }
 
 static void drawHome() {
   bool conn = (cs == CS_CONNECTED);
-  bool live = conn && cfg.repeater;
 
   // top strip: link quality on the left, battery on the right
   oled->setFont(F_SM);
@@ -1056,14 +1063,20 @@ static void drawHome() {
   drawBattery(125);
   oled->drawHLine(0, 11, 128);
 
-  // upstream network and address
-  const char *shown = conn ? connectedSsid : ((cs != CS_IDLE && pendSsid[0]) ? pendSsid : cfg.saved[0].ssid);
-  bool showNet = conn && inetKnown;
-  oled->setFont(F_BIG);
-  fit(shown[0] ? shown : "No network", b, sizeof(b), showNet ? 88 : 124);
-  oled->drawStr(2, 25, b);
+  // middle-left: live traffic graph (28 bars, y=13..27) + IP/status below it
+  oled->drawHLine(2, 27, 84);
+  uint16_t peak = 200;
+  for (int i = 0; i < 28; i++) if (trafHist[i] > peak) peak = trafHist[i];
+  for (int i = 0; i < 28; i++) {
+    uint16_t v = trafHist[(trafHead + i) % 28];
+    int h = (int)((uint32_t)v * 13 / peak);
+    if (v > 0 && h < 1) h = 1;
+    if (h > 13) h = 13;
+    if (h > 0) oled->drawBox(2 + i * 3, 27 - h, 2, h);
+  }
 
   // top-right corner: internet latency (alternating with the last speed test), live traffic under it
+  bool showNet = conn && inetKnown;
   if (conn) {
     char t[12], r[10];
     if (showNet) {
@@ -1078,20 +1091,20 @@ static void drawHome() {
         strcpy(t, "none");
       }
       oled->setFont(F_SM);
-      oled->drawXBMP(91, 16, 8, 8, ic);
-      oled->drawStr(127 - oled->getStrWidth(t), 23, t);
+      oled->drawXBMP(91, 15, 8, 8, ic);
+      oled->drawStr(127 - oled->getStrWidth(t), 22, t);
     }
     oled->setFont(F_SM);
     for (int i = 0; i < 2; i++) {
       fmtRate(r, sizeof(r), i ? ulKbps : dlKbps);
-      int by = 33 + i * 8;
+      int by = 30 + i * 8;
       if (i == 0) { oled->drawHLine(93, by - 5, 5); oled->drawHLine(94, by - 4, 3); oled->drawPixel(95, by - 3); }
       else { oled->drawPixel(95, by - 5); oled->drawHLine(94, by - 4, 3); oled->drawHLine(93, by - 3, 5); }
       oled->drawStr(127 - oled->getStrWidth(r), by, r);
     }
   }
 
-  oled->setFont(F_UI);
+  oled->setFont(F_SM);
   char l2[32];
   if (conn) strlcpy(l2, WiFi.localIP().toString().c_str(), sizeof(l2));
   else if (cs == CS_CONNECTING) snprintf(l2, sizeof(l2), "Connecting%.*s", (int)((millis() / 400) % 4), "...");
@@ -1100,31 +1113,18 @@ static void drawHome() {
   else strlcpy(l2, haveSaved() ? "Disconnected" : "OK > Networks", sizeof(l2));
   oled->drawStr(2, 37, l2);
 
-  // traffic path: uplink -> repeater -> clients
-  oled->drawFrame(4, 48, 24, 6);
-  oled->drawLine(8, 48, 5, 42);
-  oled->drawLine(24, 48, 27, 42);
-  oled->drawPixel(8, 51);
-  if (conn) oled->drawPixel(11, 51);
-  oled->setFont(F_SM);
-  centerText(16, 62, conn ? ((inetKnown && !inetOk) ? "NO NET" : "UPLINK") : "NO LINK");
+  // bottom section: clean 2-line Uplink & AP info (no overlapping)
+  oled->drawHLine(0, 41, 128);
+  const char *upName = conn ? connectedSsid : ((cs != CS_IDLE && pendSsid[0]) ? pendSsid : (haveSaved() ? cfg.saved[0].ssid : "None"));
+  oled->drawStr(2, 51, "UP:");
+  drawMarquee(20, 86, 51, upName);
+  snprintf(b, sizeof(b), "CLI:%d", (int)WiFi.softAPgetStationNum());
+  oled->drawStr(127 - oled->getStrWidth(b), 51, b);
 
-  oled->drawFrame(56, 42, 16, 11);
-  for (int i = 0; i < 3; i++) { oled->drawHLine(53, 44 + i * 3, 3); oled->drawHLine(72, 44 + i * 3, 3); }
-  if (cfg.repeater) oled->drawBox(60, 46, 8, 3);
-  else { oled->drawLine(60, 44, 67, 50); oled->drawLine(67, 44, 60, 50); }
-  centerText(64, 62, cfg.repeater ? "REPEATER" : "PAUSED");
-
-  int n = WiFi.softAPgetStationNum();
-  char c[8];
-  snprintf(c, sizeof(c), "%d", n);
-  oled->setFont(F_BIG);
-  centerText(108, 55, c);
-  oled->setFont(F_SM);
-  centerText(108, 62, n == 1 ? "CLIENT" : "CLIENTS");
-
-  drawArrow(33, 51, 47, live);
-  drawArrow(77, 93, 47, live && n > 0);
+  oled->drawStr(2, 62, "AP:");
+  drawMarquee(20, 86, 62, cfg.apSsid);
+  const char *rpt = cfg.repeater ? "RPT:ON" : "RPT:OFF";
+  oled->drawStr(127 - oled->getStrWidth(rpt), 62, rpt);
 }
 
 #define MENU_N 9
@@ -1848,18 +1848,27 @@ static void uiTick() {
 //  Web server
 // ===================================================================
 static ESP8266WebServer server(80);
+static char uiToken[17] = {0};
+
+static void genToken() {
+  uint32_t a = ESP.random() ^ millis(), b = ESP.random() ^ micros();
+  snprintf(uiToken, sizeof(uiToken), "%08x%08x", (unsigned)a, (unsigned)b);
+}
 
 // Only clients on the repeater's own network may use the web UI.
-static bool guard() {
+static bool guard(bool requireAuth = true) {
   IPAddress r = server.client().remoteIP();
   IPAddress a = WiFi.softAPIP();
   if (!(r[0] == a[0] && r[1] == a[1] && r[2] == a[2])) {
     server.send(403, "text/plain", "Open this page from the repeater's own network.");
     return false;
   }
-  if (cfg.uiPass[0] && !server.authenticate("admin", cfg.uiPass)) {
-    server.requestAuthentication(BASIC_AUTH, "ESP-Repeater");
-    return false;
+  if (requireAuth && cfg.uiPass[0]) {
+    String tok = server.header("X-Auth");
+    if (!uiToken[0] || tok != uiToken) {
+      server.send(401, "application/json", "{\"ok\":false,\"locked\":true,\"error\":\"Password required\"}");
+      return false;
+    }
   }
   return true;
 }
@@ -2129,7 +2138,8 @@ static void hCfgGet() {
   String o;
   o.reserve(900);
   o += '{';
-  jStr(o, "apSsid", cfg.apSsid);
+  jStr(o, "apSsid", cfg.apSsid); o += ',';
+  jStr(o, "apPass", cfg.apPass);
   o += ",\"apPassSet\":"; o += cfg.apPass[0] ? "true" : "false";
   o += ",\"uiPassSet\":"; o += cfg.uiPass[0] ? "true" : "false";
   o += ",\"apHidden\":"; o += (int)cfg.apHidden;
@@ -2292,8 +2302,13 @@ static void hCfgPost() {
   ledShown = 0xFFFFFFFFu;
   if (pinsCh) rebootAt = millis() + 1200;
   if (apCh) apRestartAt = millis() + 800;
+  if (cfg.uiPass[0] && !uiToken[0]) genToken();
+  else if (!cfg.uiPass[0]) uiToken[0] = 0;
   dirty = true;
-  sendJson(String("{\"ok\":true,\"restart\":") + (pinsCh ? "true" : "false") + ",\"apRestart\":" + (apCh ? "true" : "false") + "}");
+  String res = String("{\"ok\":true,\"restart\":") + (pinsCh ? "true" : "false") + ",\"apRestart\":" + (apCh ? "true" : "false");
+  if (uiToken[0]) { res += ','; jStr(res, "token", uiToken); }
+  res += '}';
+  sendJson(res);
 }
 
 static void hBackup() {
@@ -2414,8 +2429,34 @@ static void hFactory() {
   sendJson("{\"ok\":true}");
 }
 
+static void hAuth() {
+  if (!guard(false)) return;
+  bool locked = cfg.uiPass[0] != 0 && (!uiToken[0] || server.header("X-Auth") != uiToken);
+  sendJson(String("{\"ok\":true,\"locked\":") + (locked ? "true" : "false") + ",\"passSet\":" + (cfg.uiPass[0] ? "true" : "false") + "}");
+}
+
+static void hLogin() {
+  if (!guard(false)) return;
+  if (!cfg.uiPass[0]) { sendJson("{\"ok\":true,\"token\":\"\"}"); return; }
+  if (server.arg("pass") != cfg.uiPass) {
+    server.send(401, "application/json", "{\"ok\":false,\"locked\":true,\"error\":\"Wrong password\"}");
+    return;
+  }
+  if (!uiToken[0]) genToken();
+  String o = "{\"ok\":true,";
+  jStr(o, "token", uiToken);
+  o += '}';
+  sendJson(o);
+}
+
+static void hLogout() {
+  if (!guard(false)) return;
+  uiToken[0] = 0;
+  sendJson("{\"ok\":true}");
+}
+
 static void hRoot() {
-  if (!guard()) return;
+  if (!guard(false)) return;
   server.sendHeader("Cache-Control", "no-cache");
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
@@ -2430,7 +2471,12 @@ static void hCaptive() {
 }
 
 static void webInit() {
+  const char *hdrs[] = {"X-Auth"};
+  server.collectHeaders(hdrs, 1);
   server.on("/", HTTP_GET, hRoot);
+  server.on("/api/auth", HTTP_GET, hAuth);
+  server.on("/api/login", HTTP_POST, hLogin);
+  server.on("/api/logout", HTTP_POST, hLogout);
   server.on("/api/status", HTTP_GET, hStatus);
   server.on("/api/clients", HTTP_GET, hClients);
   server.on("/api/screen", HTTP_GET, hScreen);

@@ -81,8 +81,16 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 .out{float:right;color:var(--ink)}
 #toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);max-width:90vw;padding:10px 16px;border-radius:4px;background:var(--ink);color:var(--bg);font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.bad{background:var(--bad);color:#fff}
-</style></head><body><div class="wrap">
-<header><h1>Repeater</h1><p id="line"><i></i><span>Waiting for device</span></p></header>
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
+details.card{padding:12px 14px}details.card summary{cursor:pointer;font-weight:700;font-size:14px;list-style:none}
+details.card summary::-webkit-details-marker{display:none}
+#lock{max-width:360px;margin:64px auto;padding:0 16px}
+</style></head><body>
+<div id="lock" hidden><div class="card"><h1 style="font-size:20px;margin-bottom:6px">Repeater Locked</h1><p class="sub" style="margin:0 0 16px">Enter the Web UI password to continue.</p>
+<label>Password<div class="inp"><input id="lockPass" type="password" maxlength="32" autocomplete="current-password" placeholder="Password"><button type="button" class="btn" id="lockEye">Show</button></div></label>
+<button type="button" class="btn pri" id="lockBtn" style="width:100%">Unlock</button></div></div>
+<div class="wrap" id="app" hidden>
+<header><div class="row between"><div><h1>Repeater</h1><p id="line"><i></i><span>Waiting for device</span></p></div><button type="button" class="btn" id="lockOut" hidden style="padding:6px 12px;font-size:13px">Lock</button></div></header>
 <nav>
 <button data-t="over" class="on">Overview</button>
 <button data-t="conn">Connect</button>
@@ -137,24 +145,36 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 </section>
 
 <section id="ap">
+<h2>Hotspot</h2>
 <label>Network name<input id="apSsid" maxlength="32" autocomplete="off" spellcheck="false"></label>
-<label>Password<div class="inp"><input id="apPass" type="password" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty to keep current"><button type="button" class="btn" id="apEye">Show</button></div>
-<p class="hint">8 to 63 characters.</p></label>
+<label>Password<div class="inp"><input id="apPass" type="password" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="8 to 63 characters"><button type="button" class="btn" id="apEye">Show</button></div>
+<p class="hint">Current access point password. 8 to 63 characters.</p></label>
 <label class="chk"><input type="checkbox" id="apOpen">Open access point (no password)</label>
-<label style="margin-top:16px">Access point IP<input id="apIp" inputmode="decimal" placeholder="192.168.4.1" autocomplete="off" spellcheck="false"></label>
+<label class="chk" style="margin-top:12px"><input type="checkbox" id="apHidden">Hide network name</label>
+
+<h2>Setup &amp; Behavior</h2>
+<label class="chk"><input type="checkbox" id="apSetupOpen">Keep the access point open until connected</label>
+<p class="hint">While there is no upstream connection, the access point has no password so you can reach this page. Once connected it switches to your password above.</p>
+<label class="chk" style="margin-top:12px"><input type="checkbox" id="captivePortal">Enable captive portal during setup</label>
+
+<h2>Network &amp; DNS</h2>
+<label>Access point IP<input id="apIp" inputmode="decimal" placeholder="192.168.4.1" autocomplete="off" spellcheck="false"></label>
 <label>Maximum clients<select id="maxc"></select></label>
 <label>DNS for connected devices<select id="dnsMode"><option value="0">Same as upstream (auto)</option><option value="1">Cloudflare 1.1.1.1</option><option value="2">Google 8.8.8.8</option><option value="3">Quad9 9.9.9.9</option><option value="4">AdGuard 94.140.14.14 (blocks ads)</option><option value="5">Custom</option></select>
 <p class="hint">Devices pick up a changed DNS when they reconnect or renew their address.</p></label>
 <label id="dnsCustomWrap" hidden>Custom DNS address<input id="dnsCustom" inputmode="decimal" placeholder="e.g. 192.168.0.2" autocomplete="off" spellcheck="false"></label>
-<label class="chk"><input type="checkbox" id="apHidden">Hide network name</label>
-<label class="chk" style="margin-top:12px"><input type="checkbox" id="apSetupOpen">Keep the access point open until connected</label>
-<p class="hint">While there is no upstream connection (at startup, or after the link is lost for a while) the access point has no password so you can reach this page. Once connected it switches to the password above and nearby clients must reconnect.</p>
-<label class="chk" style="margin-top:12px"><input type="checkbox" id="captivePortal">Enable captive portal during setup</label>
 <div class="row" style="margin-top:20px"><button class="btn pri" id="saveAp">Save changes</button></div>
 <p class="hint">Saving restarts the access point. Reconnect to it afterwards.</p>
 </section>
 
 <section id="dev">
+<h2>Battery</h2>
+<ul class="group" style="margin-bottom:16px"><li class="gr"><span>Reading</span><span id="batRead">-</span></li></ul>
+<label>Resistor setup on A0<select id="batPreset"><option value="7400">100k + 100k divider (Default, 7400 mV)</option><option value="4200">100k series only (4200 mV)</option><option value="5200">200k series (5200 mV)</option><option value="custom">Custom</option></select></label>
+<label id="adcCustomWrap" hidden>Voltage that reads as full scale on A0 (mV)<div class="inp"><input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"><button type="button" class="btn" id="saveAdcBtn">Save</button></div></label>
+<label>Optional calibration (V)<div class="inp"><input id="calV" type="number" step="0.01" min="2" max="30" inputmode="decimal" placeholder="e.g. 3.92"><button type="button" class="btn" id="calBtn">Calibrate</button><button type="button" class="btn" id="calFullBtn">Full (4.20V)</button></div>
+<p class="hint">Ready to use out of the box with a 100k + 100k divider. To fine-tune, enter a multimeter reading or charge to 100% and press Full (4.20V).</p></label>
+
 <h2>Display</h2>
 <label>Brightness <span class="out" id="briv"></span><input type="range" id="bri" min="5" max="100" step="5"></label>
 <label>Turn screen off after<select id="tmo">
@@ -167,27 +187,21 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <label>Shows<select id="ledMode"><option value="0">Nothing (off)</option><option value="1">Connection status</option><option value="2">Battery level</option><option value="3">Alternate: connection, then battery</option><option value="4">Ping: green to red by latency</option></select></label>
 <label>Brightness <span class="out" id="ledv"></span><input type="range" id="ledBright" min="5" max="100" step="5"></label>
 <label>Number of pixels<select id="ledCount"></select></label>
-<p class="hint">Connection: green connected, blue connected with repeater off, amber pulse connecting, red failed or lost, violet pulse not set up. Battery: green, amber, orange, flashing red below 15%. Ping: green under 50 ms, lime under 100, amber under 200, orange above, red pulse when there is no internet, violet for a DNS problem.</p>
 <p class="hint" id="ledNow"></p>
 <label class="chk" style="margin-top:14px"><input type="checkbox" id="pingLed">Blink the onboard LED to show ping</label>
-<p class="hint">One blink under 50 ms, two under 120 ms, three when slower, one long blink for a DNS problem, rapid flicker without internet. The onboard LED is on GPIO2, which is also the default OK button: a press during a blink can be missed.</p>
 
-<h2>Battery</h2>
-<ul class="group" style="margin-bottom:16px"><li class="gr"><span>Reading</span><span id="batRead">-</span></li></ul>
-<label>Resistor setup on A0<select id="batPreset"><option value="7400">100k + 100k divider (Default, 7400 mV)</option><option value="4200">100k series only (4200 mV)</option><option value="5200">200k series (5200 mV)</option><option value="custom">Custom</option></select></label>
-<label id="adcCustomWrap" hidden>Voltage that reads as full scale on A0 (mV)<div class="inp"><input id="adcFullMv" type="number" min="1000" max="20000" inputmode="numeric"><button type="button" class="btn" id="saveAdcBtn">Save</button></div></label>
-<label>Optional calibration (V)<div class="inp"><input id="calV" type="number" step="0.01" min="2" max="30" inputmode="decimal" placeholder="e.g. 3.92"><button type="button" class="btn" id="calBtn">Calibrate</button><button type="button" class="btn" id="calFullBtn">Full (4.20V)</button></div>
-<p class="hint">Ready to use out of the box with a 100k + 100k divider. If you want to fine-tune, either enter a multimeter voltage and press Calibrate, or charge to 100% and press Full (4.20V).</p></label>
-
-<h2>Pins</h2>
-<div class="grid" id="pins"></div>
-<p class="hint">GPIO numbers, not board labels (D1 mini: D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13, D8=15, RX=3). Use -1 to disable. Set both SDA and SCL to -1 for headless mode. Buttons connect the pin to GND. Pin changes restart the device.</p>
-
-<h2>Radio &amp; Security</h2>
+<h2>Wi-Fi &amp; Web UI Security</h2>
 <label>Wi-Fi TX power <span class="out" id="txv"></span><input type="range" id="txPower" min="10" max="20" step="1"></label>
-<label>Web UI admin password (username: admin)<div class="inp"><input id="uiPass" type="password" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave empty to keep current"><button type="button" class="btn" id="uiEye">Show</button></div></label>
+<label>Web UI password (leave empty to keep)<div class="inp"><input id="uiPass" type="password" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Not set"><button type="button" class="btn" id="uiEye">Show</button></div></label>
 <label class="chk"><input type="checkbox" id="uiPassClear">Disable Web UI password</label>
-<div class="row" style="margin-top:20px"><button class="btn pri" id="saveDev">Save changes</button></div>
+
+<details class="card" style="margin-top:20px">
+<summary>Hardware Pins (Advanced) &#9662;</summary>
+<div class="grid" id="pins" style="margin-top:12px"></div>
+<p class="hint">GPIO numbers, not board labels (D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13, D8=15, RX=3). Use -1 to disable. Set SDA &amp; SCL to -1 for headless mode. Pin changes restart the device.</p>
+</details>
+
+<div class="row" style="margin-top:16px"><button class="btn pri" id="saveDev">Save changes</button></div>
 
 <h2>Firmware Update (OTA)</h2>
 <div class="row"><input type="file" id="otaFile" accept=".bin" style="flex:1;margin:0"><button type="button" class="btn" id="otaBtn">Upload .bin</button></div>
@@ -205,8 +219,13 @@ p.hint{margin:8px 0 0;font-size:13px;color:var(--mute)}
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function api(p,b){const o=b?{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(b)}:{};
-const r=await fetch(p,o);let j={};try{j=await r.json()}catch(e){}if(!r.ok||j.ok===false)throw new Error(j.error||'Request failed');return j}
+let tok=localStorage.getItem('rpt_tok')||'',locked=false,started=false;
+function showLock(v){locked=v;$('#lock').hidden=!v;$('#app').hidden=v;if(v)setTimeout(()=>$('#lockPass').focus(),50)}
+async function api(p,b){const h=tok?{'X-Auth':tok}:{};
+const o=b?{method:'POST',headers:{...h,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(b)}:{headers:h};
+const r=await fetch(p,o);let j={};try{j=await r.json()}catch(e){}
+if(r.status===401||j.locked){showLock(true);throw new Error(j.error||'Locked')}
+if(!r.ok||j.ok===false)throw new Error(j.error||'Request failed');return j}
 let tm;function toast(m,bad){const t=$('#toast');t.textContent=m;t.className='show'+(bad?' bad':'');clearTimeout(tm);tm=setTimeout(()=>t.className='',3200)}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const bars=r=>{const n=r>=-55?4:r>=-65?3:r>=-75?2:r>=-85?1:0;let s='<svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">';
@@ -322,14 +341,14 @@ $('#bri').oninput=()=>$('#briv').textContent=$('#bri').value+'%';
 $('#ledBright').oninput=()=>$('#ledv').textContent=$('#ledBright').value+'%';
 $('#txPower').oninput=()=>$('#txv').textContent=$('#txPower').value+' dBm';
 async function loadCfg(){try{const c=await api('/api/config');
-$('#apSsid').value=c.apSsid;$('#apPass').value='';$('#apPass').placeholder=c.apPassSet?'Leave empty to keep current':'No password set';$('#apOpen').checked=!c.apPassSet;
+$('#apSsid').value=c.apSsid;$('#apPass').value=c.apPass||'';$('#apPass').placeholder='8 to 63 characters';$('#apOpen').checked=!c.apPassSet;
 $('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#maxc').value=c.maxClients;
 $('#staStatic').checked=!!c.staStatic;$('#staWrap').hidden=!c.staStatic;$('#staIp').value=c.staIp||'';$('#staGw').value=c.staGw||'';$('#staMask').value=c.staMask||'';$('#staDns').value=c.staDns||'';
 $('#bri').value=c.brightness;$('#briv').textContent=c.brightness+'%';$('#tmo').value=c.timeout;$('#flip').checked=!!c.flip;
 $('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;
 const bp=['7400','4200','5200'].includes(String(c.adcFullMv))?String(c.adcFullMv):'custom';$('#batPreset').value=bp;$('#adcCustomWrap').hidden=bp!=='custom';$('#adcFullMv').value=c.adcFullMv;
 $('#txPower').value=c.txPower||20;$('#txv').textContent=($('#txPower').value)+' dBm';
-$('#uiPass').value='';$('#uiPass').placeholder=c.uiPassSet?'Password set (leave empty to keep)':'Not set (open)';$('#uiPassClear').checked=false;
+$('#uiPass').value='';$('#uiPass').placeholder=c.uiPassSet?'Password set (leave empty to keep)':'Not set (open)';$('#uiPassClear').checked=false;$('#lockOut').hidden=!c.uiPassSet;
 PINS.forEach(k=>$('#p_'+k[0]).value=c.pins[k[0]])}catch(e){toast(e.message,1)}}
 const pk=k=>'p'+k[0].toUpperCase()+k.slice(1);
 $('#saveAp').onclick=async()=>{try{const b={apSsid:$('#apSsid').value,apOpen:$('#apOpen').checked?1:0,apIp:$('#apIp').value,apHidden:$('#apHidden').checked?1:0,apSetupOpen:$('#apSetupOpen').checked?1:0,captivePortal:$('#captivePortal').checked?1:0,maxClients:$('#maxc').value,dnsMode:$('#dnsMode').value,dnsCustom:$('#dnsCustom').value};
@@ -339,12 +358,13 @@ $('#saveDev').onclick=async()=>{const b={brightness:$('#bri').value,timeout:$('#
 ledMode:$('#ledMode').value,pingLed:$('#pingLed').checked?1:0,ledBright:$('#ledBright').value,ledCount:$('#ledCount').value,adcFullMv:$('#adcFullMv').value,txPower:$('#txPower').value,uiPassClear:$('#uiPassClear').checked?1:0};
 if(!$('#uiPassClear').checked&&$('#uiPass').value)b.uiPass=$('#uiPass').value;
 PINS.forEach(k=>{const v=$('#p_'+k[0]).value;b[pk(k[0])]=v===''?-1:v});
-try{const r=await api('/api/config',b);$('#uiPass').value='';toast(r.restart?'Saved. Restarting to apply pins.':'Saved')}catch(e){toast(e.message,1)}};
+try{const r=await api('/api/config',b);if(r.token){tok=r.token;localStorage.setItem('rpt_tok',tok)}$('#uiPass').value='';toast(r.restart?'Saved. Restarting to apply pins.':'Saved');loadCfg()}catch(e){toast(e.message,1)}};
 $('#otaBtn').onclick=async()=>{const f=$('#otaFile').files[0];if(!f)return toast('Select a .bin file first',1);
 const fd=new FormData();fd.append('firmware',f);$('#otaBtn').disabled=true;$('#otaMsg').textContent='Uploading... Do not power off.';
-try{const r=await fetch('/api/update',{method:'POST',body:fd});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Update failed');
+try{const r=await fetch('/api/update',{method:'POST',headers:tok?{'X-Auth':tok}:{},body:fd});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Update failed');
 $('#otaMsg').textContent='Updated! Device is restarting...';toast('Firmware updated')}catch(e){$('#otaMsg').textContent=e.message;toast(e.message,1)}$('#otaBtn').disabled=false};
-$('#backupBtn').onclick=()=>{location.href='/api/backup'};
+$('#backupBtn').onclick=async()=>{try{const r=await fetch('/api/backup',{headers:tok?{'X-Auth':tok}:{}});if(!r.ok)throw new Error('Backup failed');
+const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='repeater-backup.json';a.click()}catch(e){toast(e.message,1)}};
 $('#restoreBtn').onclick=async()=>{const f=$('#restoreFile').files[0];if(!f)return toast('Select a backup .json file first',1);
 try{const c=JSON.parse(await f.text());const b={};
 ['apSsid','apPass','uiPass','apHidden','apSetupOpen','captivePortal','maxClients','brightness','timeout','flip','ledMode','ledBright','ledCount','pingLed','adcFullMv','txPower','staStatic','staIp','staGw','staMask','staDns','apIp','dnsMode','dnsCustom','pUp','pDown','pLeft','pRight','pOk','pBack','pSda','pScl','pLed'].forEach(k=>{if(c[k]!==undefined)b[k]=c[k]});
@@ -361,7 +381,16 @@ try{await api('/api/battery/cal',{mv:4200});toast('Calibrated as 4.20V');loadCfg
 $('#reboot').onclick=async()=>{if(!confirm('Restart the device?'))return;try{await api('/api/reboot',{})}catch(e){}toast('Restarting')};
 $('#factory').onclick=async()=>{if(!confirm('Erase all settings, including the saved network?'))return;try{await api('/api/factory',{})}catch(e){}toast('Settings erased. Restarting')};
 
+$('#lockEye').onclick=()=>{const p=$('#lockPass'),h=p.type==='password';p.type=h?'text':'password';$('#lockEye').textContent=h?'Hide':'Show'};
+async function unlock(){try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({pass:$('#lockPass').value})});
+const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Wrong password');
+tok=j.token||'';localStorage.setItem('rpt_tok',tok);$('#lockPass').value='';showLock(false);boot()}catch(e){toast(e.message,1)}}
+$('#lockBtn').onclick=unlock;
+$('#lockPass').onkeydown=e=>{if(e.key==='Enter')unlock()};
+$('#lockOut').onclick=async()=>{try{await api('/api/logout',{})}catch(e){}tok='';localStorage.removeItem('rpt_tok');showLock(true)};
+
+function boot(){if(started){refresh();mirror();return}started=true;loadSaved();refresh();mirror();setInterval(()=>{if(!locked)refresh()},2500);setInterval(()=>{if(!locked)mirror()},1500)}
+(async()=>{try{const a=await api('/api/auth');$('#lockOut').hidden=!a.passSet;if(a.locked)showLock(true);else{showLock(false);boot()}}catch(e){showLock(false);boot()}})();
 window.addEventListener('resize',drawHist);
-loadSaved();refresh();mirror();setInterval(refresh,2500);setInterval(mirror,1500);
 </script></body></html>
 )HTML";
