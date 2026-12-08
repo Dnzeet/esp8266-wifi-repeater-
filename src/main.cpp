@@ -2471,8 +2471,7 @@ static void hCaptive() {
 }
 
 static void webInit() {
-  const char *hdrs[] = {"X-Auth"};
-  server.collectHeaders(hdrs, 1);
+  server.collectHeaders("X-Auth");
   server.on("/", HTTP_GET, hRoot);
   server.on("/api/auth", HTTP_GET, hAuth);
   server.on("/api/login", HTTP_POST, hLogin);
