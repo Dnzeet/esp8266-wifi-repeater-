@@ -158,6 +158,7 @@ details.card summary::-webkit-details-marker{display:none}
 <label class="chk"><input type="checkbox" id="apSetupOpen">Keep the access point open until connected</label>
 <p class="hint">While there is no upstream connection, the access point has no password so you can reach this page. Once connected it switches to your password above.</p>
 <label class="chk" style="margin-top:12px"><input type="checkbox" id="captivePortal">Enable captive portal during setup</label>
+<label class="chk" style="margin-top:12px"><input type="checkbox" id="apAutoReconnect">Auto reconnect to previous Wi-Fi after reboot or signal loss</label>
 
 <h2>Network &amp; DNS</h2>
 <label>Access point IP<input id="apIp" inputmode="decimal" placeholder="192.168.4.1" autocomplete="off" spellcheck="false"></label>
@@ -283,6 +284,7 @@ ln.className={connected:'ok',connecting:'busy',failed:'bad'}[s.state]||'';
 ln.lastChild.textContent=s.state==='connected'?'Connected to '+s.ssid:s.state==='connecting'?'Connecting to '+s.ssid:s.state==='failed'?(s.reason||'Connection failed'):'Not connected';
 if(document.activeElement!==$('#rep'))$('#rep').checked=s.repeater;
 if(document.activeElement!==$('#autoReconnect'))$('#autoReconnect').checked=!!s.autoReconnect;
+if(document.activeElement!==$('#apAutoReconnect'))$('#apAutoReconnect').checked=!!s.autoReconnect;
 const c=s.state==='connected';
 dots($('#v_sig'),c?String(s.rssi):'--',4);$('#s_sig').textContent=c?'dBm, '+qual(s.rssi).toLowerCase()+', ch '+s.channel:'No uplink';
 dots($('#v_bat'),s.batPresent?s.batPct+'%':'USB',4);$('#s_bat').textContent=s.batPresent?(s.batMv/1000).toFixed(2)+' V':'No battery';
@@ -334,7 +336,8 @@ else if(b.dataset.f!==undefined){const x=savedList[b.dataset.f];if(!confirm('For
 $('#speedBtn').onclick=async()=>{try{await api('/api/speedtest',{});toast('Measuring download speed')}catch(e){toast(e.message,1)}};
 $('#dnsMode').onchange=()=>{$('#dnsCustomWrap').hidden=$('#dnsMode').value!=='5'};
 $('#rep').onchange=async e=>{try{await api('/api/repeater',{on:e.target.checked?1:0})}catch(x){toast(x.message,1);e.target.checked=!e.target.checked}};
-$('#autoReconnect').onchange=async e=>{try{await api('/api/config',{autoReconnect:e.target.checked?1:0});toast(e.target.checked?'Auto reconnect enabled':'Auto reconnect disabled')}catch(x){toast(x.message,1);e.target.checked=!e.target.checked}};
+$('#autoReconnect').onchange=async e=>{const on=e.target.checked;try{await api('/api/config',{autoReconnect:on?1:0});$('#apAutoReconnect').checked=on;toast(on?'Auto reconnect enabled':'Auto reconnect disabled')}catch(x){toast(x.message,1);e.target.checked=!on}};
+$('#apAutoReconnect').onchange=e=>{$('#autoReconnect').checked=e.target.checked};
 
 /* settings */
 const PINS=[['up','Up'],['down','Down'],['left','Left'],['right','Right'],['ok','OK'],['back','Back'],['sda','OLED SDA'],['scl','OLED SCL'],['led','LED data']];
@@ -346,7 +349,7 @@ $('#ledBright').oninput=()=>$('#ledv').textContent=$('#ledBright').value+'%';
 $('#txPower').oninput=()=>$('#txv').textContent=$('#txPower').value+' dBm';
 async function loadCfg(){try{const c=await api('/api/config');
 $('#apSsid').value=c.apSsid;$('#apPass').value=c.apPass||'';$('#apPass').placeholder='8 to 63 characters';$('#apOpen').checked=!c.apPassSet;
-$('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#autoReconnect').checked=c.autoReconnect!==0;$('#maxc').value=c.maxClients;
+$('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#autoReconnect').checked=c.autoReconnect!==0;$('#apAutoReconnect').checked=c.autoReconnect!==0;$('#maxc').value=c.maxClients;
 $('#staStatic').checked=!!c.staStatic;$('#staWrap').hidden=!c.staStatic;$('#staIp').value=c.staIp||'';$('#staGw').value=c.staGw||'';$('#staMask').value=c.staMask||'';$('#staDns').value=c.staDns||'';
 $('#bri').value=c.brightness;$('#briv').textContent=c.brightness+'%';$('#tmo').value=c.timeout;$('#flip').checked=!!c.flip;
 $('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;
@@ -355,7 +358,7 @@ $('#txPower').value=c.txPower||20;$('#txv').textContent=($('#txPower').value)+' 
 $('#uiPass').value='';$('#uiPass').placeholder=c.uiPassSet?'Password set (leave empty to keep)':'Not set (open)';$('#uiPassClear').checked=false;$('#lockOut').hidden=!c.uiPassSet;
 PINS.forEach(k=>$('#p_'+k[0]).value=c.pins[k[0]])}catch(e){toast(e.message,1)}}
 const pk=k=>'p'+k[0].toUpperCase()+k.slice(1);
-$('#saveAp').onclick=async()=>{try{const b={apSsid:$('#apSsid').value,apOpen:$('#apOpen').checked?1:0,apIp:$('#apIp').value,apHidden:$('#apHidden').checked?1:0,apSetupOpen:$('#apSetupOpen').checked?1:0,captivePortal:$('#captivePortal').checked?1:0,maxClients:$('#maxc').value,dnsMode:$('#dnsMode').value,dnsCustom:$('#dnsCustom').value};
+$('#saveAp').onclick=async()=>{try{const b={apSsid:$('#apSsid').value,apOpen:$('#apOpen').checked?1:0,apIp:$('#apIp').value,apHidden:$('#apHidden').checked?1:0,apSetupOpen:$('#apSetupOpen').checked?1:0,captivePortal:$('#captivePortal').checked?1:0,autoReconnect:$('#apAutoReconnect').checked?1:0,maxClients:$('#maxc').value,dnsMode:$('#dnsMode').value,dnsCustom:$('#dnsCustom').value};
 if(!$('#apOpen').checked&&$('#apPass').value)b.apPass=$('#apPass').value;
 const r=await api('/api/config',b);$('#apPass').value='';toast(r.apRestart?'Saved. The access point is restarting.':'Saved')}catch(e){toast(e.message,1)}};
 $('#saveDev').onclick=async()=>{const b={brightness:$('#bri').value,timeout:$('#tmo').value,flip:$('#flip').checked?1:0,
