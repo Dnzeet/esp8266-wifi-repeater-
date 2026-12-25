@@ -123,6 +123,8 @@ details.card summary::-webkit-details-marker{display:none}
 </section>
 
 <section id="conn">
+<ul class="group" style="margin-bottom:16px"><li class="gr"><div>Auto reconnect<small>Automatically reconnect to the previous Wi-Fi after reboot or signal loss</small></div>
+<label class="sw"><input type="checkbox" id="autoReconnect" aria-label="Auto reconnect"><span></span></label></li></ul>
 <h2>Saved networks</h2>
 <ul class="group list" id="saved"><li class="empty">None yet. Networks you join are remembered here.</li></ul>
 <div class="row between" style="margin-top:30px"><h2 style="margin:0">Nearby networks</h2><button class="btn" id="scan">Scan</button></div>
@@ -280,6 +282,7 @@ try{const s=await api('/api/status');
 ln.className={connected:'ok',connecting:'busy',failed:'bad'}[s.state]||'';
 ln.lastChild.textContent=s.state==='connected'?'Connected to '+s.ssid:s.state==='connecting'?'Connecting to '+s.ssid:s.state==='failed'?(s.reason||'Connection failed'):'Not connected';
 if(document.activeElement!==$('#rep'))$('#rep').checked=s.repeater;
+if(document.activeElement!==$('#autoReconnect'))$('#autoReconnect').checked=!!s.autoReconnect;
 const c=s.state==='connected';
 dots($('#v_sig'),c?String(s.rssi):'--',4);$('#s_sig').textContent=c?'dBm, '+qual(s.rssi).toLowerCase()+', ch '+s.channel:'No uplink';
 dots($('#v_bat'),s.batPresent?s.batPct+'%':'USB',4);$('#s_bat').textContent=s.batPresent?(s.batMv/1000).toFixed(2)+' V':'No battery';
@@ -331,6 +334,7 @@ else if(b.dataset.f!==undefined){const x=savedList[b.dataset.f];if(!confirm('For
 $('#speedBtn').onclick=async()=>{try{await api('/api/speedtest',{});toast('Measuring download speed')}catch(e){toast(e.message,1)}};
 $('#dnsMode').onchange=()=>{$('#dnsCustomWrap').hidden=$('#dnsMode').value!=='5'};
 $('#rep').onchange=async e=>{try{await api('/api/repeater',{on:e.target.checked?1:0})}catch(x){toast(x.message,1);e.target.checked=!e.target.checked}};
+$('#autoReconnect').onchange=async e=>{try{await api('/api/config',{autoReconnect:e.target.checked?1:0});toast(e.target.checked?'Auto reconnect enabled':'Auto reconnect disabled')}catch(x){toast(x.message,1);e.target.checked=!e.target.checked}};
 
 /* settings */
 const PINS=[['up','Up'],['down','Down'],['left','Left'],['right','Right'],['ok','OK'],['back','Back'],['sda','OLED SDA'],['scl','OLED SCL'],['led','LED data']];
@@ -342,7 +346,7 @@ $('#ledBright').oninput=()=>$('#ledv').textContent=$('#ledBright').value+'%';
 $('#txPower').oninput=()=>$('#txv').textContent=$('#txPower').value+' dBm';
 async function loadCfg(){try{const c=await api('/api/config');
 $('#apSsid').value=c.apSsid;$('#apPass').value=c.apPass||'';$('#apPass').placeholder='8 to 63 characters';$('#apOpen').checked=!c.apPassSet;
-$('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#maxc').value=c.maxClients;
+$('#apIp').value=c.apIp||'192.168.4.1';$('#apHidden').checked=!!c.apHidden;$('#apSetupOpen').checked=!!c.apSetupOpen;$('#captivePortal').checked=!!c.captivePortal;$('#autoReconnect').checked=c.autoReconnect!==0;$('#maxc').value=c.maxClients;
 $('#staStatic').checked=!!c.staStatic;$('#staWrap').hidden=!c.staStatic;$('#staIp').value=c.staIp||'';$('#staGw').value=c.staGw||'';$('#staMask').value=c.staMask||'';$('#staDns').value=c.staDns||'';
 $('#bri').value=c.brightness;$('#briv').textContent=c.brightness+'%';$('#tmo').value=c.timeout;$('#flip').checked=!!c.flip;
 $('#dnsMode').value=c.dnsMode;$('#dnsCustom').value=/^\d+\.\d+\.\d+\.\d+$/.test(c.dnsCustom)?c.dnsCustom:'';$('#dnsCustomWrap').hidden=c.dnsMode!==5;$('#ledMode').value=c.ledMode;$('#pingLed').checked=!!c.pingLed;$('#ledBright').value=c.ledBright;$('#ledv').textContent=c.ledBright+'%';$('#ledCount').value=c.ledCount;
@@ -367,7 +371,7 @@ $('#backupBtn').onclick=async()=>{try{const r=await fetch('/api/backup',{headers
 const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='repeater-backup.json';a.click()}catch(e){toast(e.message,1)}};
 $('#restoreBtn').onclick=async()=>{const f=$('#restoreFile').files[0];if(!f)return toast('Select a backup .json file first',1);
 try{const c=JSON.parse(await f.text());const b={};
-['apSsid','apPass','uiPass','apHidden','apSetupOpen','captivePortal','maxClients','brightness','timeout','flip','ledMode','ledBright','ledCount','pingLed','adcFullMv','txPower','staStatic','staIp','staGw','staMask','staDns','apIp','dnsMode','dnsCustom','pUp','pDown','pLeft','pRight','pOk','pBack','pSda','pScl','pLed'].forEach(k=>{if(c[k]!==undefined)b[k]=c[k]});
+['apSsid','apPass','uiPass','apHidden','apSetupOpen','captivePortal','autoReconnect','maxClients','brightness','timeout','flip','ledMode','ledBright','ledCount','pingLed','adcFullMv','txPower','staStatic','staIp','staGw','staMask','staDns','apIp','dnsMode','dnsCustom','pUp','pDown','pLeft','pRight','pOk','pBack','pSda','pScl','pLed'].forEach(k=>{if(c[k]!==undefined)b[k]=c[k]});
 if(!c.apPass)b.apOpen=1;if(!c.uiPass)b.uiPassClear=1;
 if(Array.isArray(c.saved)){b.hasSaved=1;c.saved.forEach((x,i)=>{b['s'+i]=x.ssid;b['p'+i]=x.pass||''})}
 const r=await api('/api/restore',b);toast(r.restart?'Restored. Restarting...':'Backup restored');loadCfg();loadSaved()}catch(e){toast(e.message,1)}};

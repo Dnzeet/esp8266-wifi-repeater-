@@ -37,7 +37,8 @@ extern "C" {
 #define NAPT_ENTRIES 512
 #define NAPT_PORTS   10
 #define CFG_MAGIC_V5 0x52505435u
-#define CFG_MAGIC    0x52505436u
+#define CFG_MAGIC_V6 0x52505436u
+#define CFG_MAGIC    0x52505437u
 
 // ===================================================================
 //  Config
@@ -70,6 +71,37 @@ struct ConfigV5 {
   uint8_t pingLed;
 };
 
+struct ConfigV6 {
+  uint32_t magic;
+  SavedNet saved[MAX_SAVED];
+  char apSsid[33];
+  char apPass[65];
+  uint8_t apHidden;
+  uint8_t apSetupOpen;
+  uint8_t dnsMode;
+  uint8_t dnsCustom[4];
+  uint8_t maxClients;
+  uint8_t repeater;
+  uint8_t brightness;
+  uint16_t timeoutSec;
+  uint8_t flip;
+  uint8_t ledMode;
+  uint8_t ledBright;
+  uint8_t ledCount;
+  uint16_t adcFullMv;
+  int8_t pin[P_COUNT];
+  uint8_t pingLed;
+  char uiPass[33];
+  uint8_t txPower;
+  uint8_t staStatic;
+  uint8_t staIp[4];
+  uint8_t staGw[4];
+  uint8_t staMask[4];
+  uint8_t staDns[4];
+  uint8_t apIp[4];
+  uint8_t captivePortal;
+};
+
 struct Config {
   uint32_t magic;
   SavedNet saved[MAX_SAVED];  // remembered uplinks, most recently used first
@@ -100,6 +132,8 @@ struct Config {
   uint8_t staDns[4];
   uint8_t apIp[4];      // custom SoftAP IP (default 192.168.4.1)
   uint8_t captivePortal;// 1 = DNS captive portal during setup mode
+  // v7 fields
+  uint8_t autoReconnect;// 1 = auto reconnect to previous/saved Wi-Fi after reboot or disconnect
 };
 
 static Config cfg;
@@ -127,6 +161,10 @@ static void cfgDefaultsV6Fields() {
   cfg.captivePortal = 1;
 }
 
+static void cfgDefaultsV7Fields() {
+  cfg.autoReconnect = 1;
+}
+
 static void cfgDefaults() {
   memset(&cfg, 0, sizeof(cfg));
   cfg.magic = CFG_MAGIC;
@@ -143,6 +181,7 @@ static void cfgDefaults() {
   cfg.adcFullMv = 7400;
   memcpy(cfg.pin, DEFAULT_PINS, sizeof(cfg.pin));
   cfgDefaultsV6Fields();
+  cfgDefaultsV7Fields();
 }
 
 static bool pinAllowed(int p, bool no16) {
@@ -181,6 +220,14 @@ static void cfgLoad() {
   EEPROM.get(0, magic);
   if (magic == CFG_MAGIC) {
     EEPROM.get(0, cfg);
+  } else if (magic == CFG_MAGIC_V6) {
+    ConfigV6 old;
+    EEPROM.get(0, old);
+    memset(&cfg, 0, sizeof(cfg));
+    memcpy(&cfg, &old, sizeof(ConfigV6));
+    cfg.magic = CFG_MAGIC;
+    cfgDefaultsV7Fields();
+    cfgSave();
   } else if (magic == CFG_MAGIC_V5) {
     ConfigV5 old;
     EEPROM.get(0, old);
@@ -188,6 +235,7 @@ static void cfgLoad() {
     memcpy(&cfg, &old, sizeof(ConfigV5));
     cfg.magic = CFG_MAGIC;
     cfgDefaultsV6Fields();
+    cfgDefaultsV7Fields();
     cfgSave();
   } else {
     cfgDefaults();
@@ -208,6 +256,7 @@ static void cfgLoad() {
   if (cfg.txPower < 10 || cfg.txPower > 20) cfg.txPower = 20;
   if (cfg.staStatic > 1) cfg.staStatic = 0;
   if (cfg.captivePortal > 1) cfg.captivePortal = 1;
+  if (cfg.autoReconnect > 1) cfg.autoReconnect = 1;
   if (!cfg.apIp[0] || cfg.apIp[3] == 0 || cfg.apIp[3] == 255) {
     cfg.apIp[0] = 192; cfg.apIp[1] = 168; cfg.apIp[2] = 4; cfg.apIp[3] = 1;
   }
@@ -313,7 +362,7 @@ static bool pendSave = false;
 static uint32_t rebootAt = 0, apRestartAt = 0;
 static bool apIsOpen = false, everConnected = false;
 static uint32_t lastConnAt = 0;
-static bool autoScan = false, autoTried = false;
+static bool autoScan = false, autoTried = false, bootTriedLast = false;
 static bool inetKnown = false, inetOk = false, dnsOk = false;
 static uint16_t pingMs = 0, dnsMs = 0;
 static uint32_t inetNext = 0;
@@ -711,6 +760,17 @@ static void setRepeater(bool on) {
   dirty = true;
 }
 
+static void setAutoReconnect(bool on) {
+  cfg.autoReconnect = on ? 1 : 0;
+  cfgSave();
+  WiFi.setAutoReconnect(cfg.autoReconnect != 0);
+  if (cfg.autoReconnect) {
+    manualDisconnect = false;
+    if (cs == CS_IDLE || cs == CS_FAILED) nextRetry = millis();
+  }
+  dirty = true;
+}
+
 static void staConnect(const char *ssid, const char *pass, bool save) {
   manualDisconnect = false;
   strlcpy(pendSsid, ssid, sizeof(pendSsid));
@@ -804,18 +864,28 @@ static void pollWifi() {
     case CS_CONNECTED:
       if (st == WL_CONNECTED) lastConnAt = now;
       if (st != WL_CONNECTED) {
-        cs = CS_CONNECTING;
-        csSince = now;
-        pendSave = false;
         inetKnown = false;
+        pendSave = false;
         syncCaptivePortal();
-        strlcpy(pendSsid, connectedSsid, sizeof(pendSsid));
-        dirty = true;
+        if (!cfg.autoReconnect) {
+          failConnect("Link lost");
+        } else {
+          cs = CS_CONNECTING;
+          csSince = now;
+          strlcpy(pendSsid, connectedSsid, sizeof(pendSsid));
+          dirty = true;
+        }
       }
       break;
     default:
-      if (!manualDisconnect && haveSaved() && !autoScan && (int32_t)(now - nextRetry) >= 0 && screen != SC_CONNECT && screen != SC_KEYS) {
-        // do not disturb someone using the setup page: only the first attempt scans with clients attached
+      if (cfg.autoReconnect && !manualDisconnect && haveSaved() && !autoScan && (int32_t)(now - nextRetry) >= 0 && screen != SC_CONNECT && screen != SC_KEYS) {
+        // First attempt after boot connects directly to the most recently used network (fast, works for hidden SSIDs).
+        if (!bootTriedLast) {
+          bootTriedLast = true;
+          staConnect(cfg.saved[0].ssid, cfg.saved[0].pass, false);
+          break;
+        }
+        // do not disturb someone using the setup page: only the first scan runs with clients attached
         if (autoTried && WiFi.softAPgetStationNum() > 0) { nextRetry = now + 30000; break; }
         autoTried = true;
         autoScan = true;
@@ -1127,8 +1197,8 @@ static void drawHome() {
   oled->drawStr(127 - oled->getStrWidth(rpt), 62, rpt);
 }
 
-#define MENU_N 9
-static const uint8_t *const MENU_ICON[MENU_N] = {IC_WIFI, IC_STAR, IC_POWER, IC_GLOBE, IC_SUN, IC_LED, IC_BOLT, IC_INFO, IC_REFRESH};
+#define MENU_N 10
+static const uint8_t *const MENU_ICON[MENU_N] = {IC_WIFI, IC_STAR, IC_POWER, IC_REFRESH, IC_GLOBE, IC_SUN, IC_LED, IC_BOLT, IC_INFO, IC_REFRESH};
 
 static void menuItem(int i, char *l, char *v) {
   v[0] = 0;
@@ -1136,11 +1206,12 @@ static void menuItem(int i, char *l, char *v) {
     case 0: strcpy(l, "Networks"); break;
     case 1: strcpy(l, "Saved"); snprintf(v, 8, "%d", savedN()); break;
     case 2: strcpy(l, "Repeater"); strcpy(v, cfg.repeater ? "ON" : "OFF"); break;
-    case 3: strcpy(l, "DNS"); strlcpy(v, DNS_SHORT[cfg.dnsMode], 8); break;
-    case 4: strcpy(l, "Display"); break;
-    case 5: strcpy(l, "LED"); strcpy(v, LED_MODE_SHORT[cfg.ledMode]); break;
-    case 6: strcpy(l, "Speed test"); break;
-    case 7: strcpy(l, "Info"); break;
+    case 3: strcpy(l, "Auto reconn"); strcpy(v, cfg.autoReconnect ? "ON" : "OFF"); break;
+    case 4: strcpy(l, "DNS"); strlcpy(v, DNS_SHORT[cfg.dnsMode], 8); break;
+    case 5: strcpy(l, "Display"); break;
+    case 6: strcpy(l, "LED"); strcpy(v, LED_MODE_SHORT[cfg.ledMode]); break;
+    case 7: strcpy(l, "Speed test"); break;
+    case 8: strcpy(l, "Info"); break;
     default: strcpy(l, "Restart"); break;
   }
 }
@@ -1703,7 +1774,8 @@ static void uiHandle() {
       if (P(B_DOWN)) listNav(menuL, MENU_N, 1, 4);
       if (P(B_LEFT) || P(B_RIGHT)) {
         if (menuL.sel == 2) setRepeater(!cfg.repeater);
-        else if (menuL.sel == 3) dnsCycle(P(B_RIGHT) ? 1 : -1);
+        else if (menuL.sel == 3) setAutoReconnect(!cfg.autoReconnect);
+        else if (menuL.sel == 4) dnsCycle(P(B_RIGHT) ? 1 : -1);
       }
       if (P(B_BACK)) goHome();
       if (P(B_OK)) {
@@ -1711,11 +1783,12 @@ static void uiHandle() {
           case 0: openNets(); break;
           case 1: screen = SC_SAVED; savedL.sel = 0; savedL.top = 0; break;
           case 2: setRepeater(!cfg.repeater); break;
-          case 3: dnsCycle(1); break;
-          case 4: screen = SC_DISPLAY; dispL.sel = 0; dispL.top = 0; break;
-          case 5: screen = SC_LED; ledL.sel = 0; ledL.top = 0; break;
-          case 6: screen = SC_SPEED; break;
-          case 7: screen = SC_INFO; infoL.sel = 0; infoL.top = 0; break;
+          case 3: setAutoReconnect(!cfg.autoReconnect); break;
+          case 4: dnsCycle(1); break;
+          case 5: screen = SC_DISPLAY; dispL.sel = 0; dispL.top = 0; break;
+          case 6: screen = SC_LED; ledL.sel = 0; ledL.top = 0; break;
+          case 7: screen = SC_SPEED; break;
+          case 8: screen = SC_INFO; infoL.sel = 0; infoL.top = 0; break;
           default: confirmKind = CF_RESTART; confirmYes = false; screen = SC_CONFIRM; break;
         }
       }
@@ -1937,6 +2010,7 @@ static void hStatus() {
   o += ",\"channel\":"; o += c ? WiFi.channel() : 0;
   o += ",\"clients\":"; o += (int)WiFi.softAPgetStationNum();
   o += ",\"repeater\":"; o += cfg.repeater ? "true" : "false";
+  o += ",\"autoReconnect\":"; o += cfg.autoReconnect ? "true" : "false";
   o += ",\"apOpen\":"; o += apIsOpen ? "true" : "false";
   o += ",\"savedCount\":"; o += savedN();
   o += ",\"inet\":\""; o += (!c || !inetKnown) ? "unknown" : (!inetOk ? "offline" : (dnsOk ? "online" : "nodns")); o += '"';
@@ -2145,6 +2219,7 @@ static void hCfgGet() {
   o += ",\"apHidden\":"; o += (int)cfg.apHidden;
   o += ",\"apSetupOpen\":"; o += (int)cfg.apSetupOpen;
   o += ",\"captivePortal\":"; o += (int)cfg.captivePortal;
+  o += ",\"autoReconnect\":"; o += (int)cfg.autoReconnect;
   o += ",\"maxClients\":"; o += (int)cfg.maxClients;
   o += ",\"brightness\":"; o += (int)cfg.brightness;
   o += ",\"timeout\":"; o += (int)cfg.timeoutSec;
@@ -2210,6 +2285,11 @@ static void hCfgPost() {
   if (!err && server.hasArg("captivePortal")) {
     uint8_t cp = server.arg("captivePortal") == "1";
     if (cp != n.captivePortal) { n.captivePortal = cp; capCh = true; }
+  }
+  bool autoCh = false;
+  if (!err && server.hasArg("autoReconnect")) {
+    uint8_t ar = server.arg("autoReconnect") == "1";
+    if (ar != n.autoReconnect) { n.autoReconnect = ar; autoCh = true; }
   }
   if (!err && server.hasArg("apIp")) {
     uint8_t tmp[4];
@@ -2296,6 +2376,13 @@ static void hCfgPost() {
   if (dnsCh) { applyDns(); inetNext = millis() + 1000; }
   if (txCh) WiFi.setOutputPower((float)cfg.txPower);
   if (capCh && !apCh) syncCaptivePortal();
+  if (autoCh) {
+    WiFi.setAutoReconnect(cfg.autoReconnect != 0);
+    if (cfg.autoReconnect) {
+      manualDisconnect = false;
+      if (cs == CS_IDLE || cs == CS_FAILED) nextRetry = millis();
+    }
+  }
   applyBrightness();
   if (oled) oled->setFlipMode(cfg.flip ? 1 : 0);
   if (ledCh && !pinsCh) ledInit();
@@ -2322,6 +2409,7 @@ static void hBackup() {
   o += ",\"apHidden\":"; o += (int)cfg.apHidden;
   o += ",\"apSetupOpen\":"; o += (int)cfg.apSetupOpen;
   o += ",\"captivePortal\":"; o += (int)cfg.captivePortal;
+  o += ",\"autoReconnect\":"; o += (int)cfg.autoReconnect;
   o += ",\"maxClients\":"; o += (int)cfg.maxClients;
   o += ",\"repeater\":"; o += (int)cfg.repeater;
   o += ",\"brightness\":"; o += (int)cfg.brightness;
@@ -2749,7 +2837,7 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.setOutputPower((float)cfg.txPower);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(cfg.autoReconnect != 0);
   startAp();
 
   ip_napt_init(NAPT_ENTRIES, NAPT_PORTS);
